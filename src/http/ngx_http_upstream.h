@@ -102,6 +102,8 @@ typedef enum {
 
 #endif
 
+#define NGX_HTTP_UPSTREAM_NOTIFY_CACHED_CONNECTION_ERROR 0x80
+
 #define NGX_HTTP_UPSTREAM_NOTIFY_HEADER      0x1
 
 
