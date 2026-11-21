@@ -697,7 +697,7 @@ ngx_quic_handle_crypto_frame(ngx_connection_t *c, ngx_quic_header_t *pkt,
 }
 
 
-#if (NGX_RESTY_EXT)
+#if (NGX_EXT)
 
 void
 ngx_quic_resume_handshake(ngx_connection_t *c)
@@ -755,7 +755,7 @@ ngx_quic_handshake(ngx_connection_t *c)
             return NGX_ERROR;
         }
 
-#if (NGX_RESTY_EXT)
+#if (NGX_EXT)
         if (sslerr != SSL_ERROR_WANT_READ
 #if (OPENSSL_VERSION_NUMBER >= 0x10002000L)
             && sslerr != SSL_ERROR_WANT_X509_LOOKUP
