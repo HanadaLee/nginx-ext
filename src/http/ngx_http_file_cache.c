@@ -226,6 +226,83 @@ static ngx_str_t  ngx_http_cache_early_name = ngx_string("cache_early_read");
 #endif
 
 
+#if (NGX_EXT)
+
+static ngx_int_t
+ngx_http_file_cache_import(ngx_shm_zone_t *zone, ngx_slab_snapshot_t *snap,
+    uintptr_t root)
+{
+    u_char                      *p;
+    size_t                       offset;
+    uintptr_t                    q, head, prev;
+    ngx_uint_t                   i;
+    ngx_http_file_cache_t       *cache;
+    ngx_http_file_cache_sh_t     sh;
+    ngx_http_file_cache_node_t  *node;
+
+    p = ngx_slab_snapshot_at(snap, root, sizeof(sh));
+    if (p == NULL) {
+        return NGX_ERROR;
+    }
+
+    ngx_memcpy(&sh, p, sizeof(sh));
+    if (sh.count > snap->image.len / sizeof(*node)) {
+        return NGX_ERROR;
+    }
+
+    cache = zone->data;
+    offset = offsetof(ngx_http_file_cache_node_t, queue);
+    head = root + offsetof(ngx_http_file_cache_sh_t, queue);
+    prev = head;
+    q = (uintptr_t) sh.queue.next;
+
+    for (i = 0; i < sh.count; i++) {
+        if (q == head || q < offset) {
+            return NGX_ERROR;
+        }
+
+        p = ngx_slab_snapshot_at(snap, q - offset, sizeof(*node));
+        if (p == NULL) {
+            return NGX_ERROR;
+        }
+
+        node = ngx_slab_alloc(cache->shpool, sizeof(*node));
+        if (node == NULL) {
+            return NGX_ERROR;
+        }
+
+        ngx_memcpy(node, p, sizeof(*node));
+        if ((uintptr_t) node->queue.prev != prev) {
+            return NGX_ERROR;
+        }
+
+        prev = q;
+        q = (uintptr_t) node->queue.next;
+        node->count = 0;
+        node->updating = 0;
+        node->deleting = 0;
+        node->lock_expired = 0;
+        node->lock_commit_pid = 0;
+
+        ngx_rbtree_insert(&cache->sh->rbtree, &node->node);
+        ngx_queue_insert_tail(&cache->sh->queue, &node->queue);
+    }
+
+    if (q != head || (uintptr_t) sh.queue.prev != prev) {
+        return NGX_ERROR;
+    }
+
+    cache->sh->cold = sh.cold;
+    cache->sh->count = sh.count;
+    cache->sh->size = sh.size;
+    cache->sh->watermark = sh.watermark;
+
+    return NGX_OK;
+}
+
+#endif
+
+
 static ngx_int_t
 ngx_http_file_cache_init(ngx_shm_zone_t *shm_zone, void *data)
 {
@@ -4866,6 +4943,12 @@ ngx_http_file_cache_set_slot(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
         return NGX_CONF_ERROR;
     }
 
+
+#if (NGX_EXT)
+    if (cache->shm_zone->state) {
+        cache->shm_zone->state->import_zone = ngx_http_file_cache_import;
+    }
+#endif
 
     cache->shm_zone->init = ngx_http_file_cache_init;
     cache->shm_zone->data = cache;

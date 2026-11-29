@@ -23,9 +23,12 @@
 #define NGX_DEBUG_POINTS_ABORT  2
 
 
+typedef struct ngx_shm_zone_s  ngx_shm_zone_t;
+
 #if (NGX_EXT)
 
-#define NGX_RESTY_SHM_PERSISTENCE  1
+typedef ngx_int_t (*ngx_shm_zone_import_pt)(ngx_shm_zone_t *zone,
+    ngx_slab_snapshot_t *snap, uintptr_t root);
 
 
 typedef struct {
@@ -46,13 +49,11 @@ typedef struct {
     ngx_file_t                lock;
     ngx_str_t                 tmp;
     ngx_str_t                 old;
+    ngx_shm_zone_import_pt    import_zone;
 } ngx_shm_zone_state_t;
 
 
 #endif
-
-
-typedef struct ngx_shm_zone_s  ngx_shm_zone_t;
 
 typedef ngx_int_t (*ngx_shm_zone_init_pt) (ngx_shm_zone_t *zone, void *data);
 
