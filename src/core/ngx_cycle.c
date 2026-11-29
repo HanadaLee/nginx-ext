@@ -23,6 +23,10 @@ static void ngx_shutdown_timer_handler(ngx_event_t *ev);
 static ngx_inline ngx_int_t ngx_fn_extend(ngx_pool_t *pool, ngx_str_t *fn,
     ngx_str_t *base, const char *ext);
 static ngx_int_t ngx_shm_zone_restore(ngx_shm_zone_t *zone);
+#if (NGX_HAVE_PERSISTENT_SHM)
+static ngx_int_t ngx_shm_zone_import(ngx_shm_zone_t *zone, ngx_file_t *file,
+    ngx_slab_state_header_t *hdr);
+#endif
 static ngx_int_t ngx_consume_zones(ngx_cycle_t *cycle);
 static ngx_int_t ngx_shm_zone_file_acquire(ngx_shm_zone_state_t *zstate,
     ngx_uint_t wr);
@@ -513,6 +517,12 @@ ngx_init_cycle(ngx_cycle_t *old_cycle)
             break;
         }
 
+#if (NGX_EXT)
+        if (shm_zone[i].restore && shm_zone[i].state->import_zone) {
+            shm_zone[i].shm.addr = NULL;
+        }
+#endif
+
         if (ngx_shm_alloc(&shm_zone[i].shm) != NGX_OK) {
             goto failed;
         }
@@ -522,6 +532,16 @@ ngx_init_cycle(ngx_cycle_t *old_cycle)
         }
 
 #if (NGX_EXT)
+        if (shm_zone[i].restore && shm_zone[i].state->import_zone) {
+            if (shm_zone[i].init(&shm_zone[i], NULL) != NGX_OK
+                || ngx_shm_zone_restore(&shm_zone[i]) != NGX_OK)
+            {
+                goto failed;
+            }
+
+            goto shm_zone_found;
+        }
+
         if (shm_zone[i].restore
             && ngx_shm_zone_restore(&shm_zone[i]) != NGX_OK)
         {
@@ -1731,6 +1751,21 @@ ngx_shm_zone_restore(ngx_shm_zone_t *zone)
     hdr.addr = zone->shm.addr;
     hdr.signature = *zone->signature;
 
+#if (NGX_HAVE_PERSISTENT_SHM)
+    if (zone->state->import_zone) {
+        rc = ngx_shm_zone_import(zone, file, &hdr);
+        ngx_shm_zone_file_release(zone->state, 0);
+
+        if (rc != NGX_OK) {
+            ngx_log_error(NGX_LOG_CRIT, file->log, 0,
+                          "failed to import zone \"%V\" from \"%V\"",
+                          &zone->shm.name, &file->name);
+        }
+
+        return rc;
+    }
+#endif
+
     rc = ngx_slab_restore_pool(&hdr, file);
 
     /* A failed restore must not publish a partially restored zone. */
@@ -1747,6 +1782,64 @@ ngx_shm_zone_restore(ngx_shm_zone_t *zone)
 
     return NGX_OK;
 }
+
+
+#if (NGX_HAVE_PERSISTENT_SHM)
+
+static ngx_int_t
+ngx_shm_zone_import(ngx_shm_zone_t *zone, ngx_file_t *file,
+    ngx_slab_state_header_t *hdr)
+{
+    u_char               *mapping;
+    size_t                len;
+    ngx_int_t             rc;
+    ngx_file_info_t       fi;
+    ngx_slab_pool_t       pool;
+    ngx_slab_snapshot_t   snap;
+
+    if (ngx_slab_read_header(hdr, file) != NGX_OK
+        || hdr->size != zone->shm.size
+        || ngx_fd_info(file->fd, &fi) == NGX_FILE_ERROR)
+    {
+        return NGX_ERROR;
+    }
+
+    if (hdr->offset < 0 || ngx_file_size(&fi) <= hdr->offset
+        || (uint64_t) ngx_file_size(&fi) > NGX_MAX_SIZE_T_VALUE
+        || (uint64_t) (ngx_file_size(&fi) - hdr->offset) > hdr->size)
+    {
+        return NGX_ERROR;
+    }
+
+    len = (size_t) ngx_file_size(&fi);
+    mapping = mmap(NULL, len, PROT_READ, MAP_PRIVATE, file->fd, 0);
+    if (mapping == MAP_FAILED) {
+        ngx_log_error(NGX_LOG_CRIT, file->log, ngx_errno,
+                      "mmap() \"%V\" failed", &file->name);
+        return NGX_ERROR;
+    }
+
+    rc = NGX_ERROR;
+    snap.base = (uintptr_t) hdr->addr;
+    snap.image.data = mapping + hdr->offset;
+    snap.image.len = len - (size_t) hdr->offset;
+
+    if (snap.image.len >= sizeof(ngx_slab_pool_t)) {
+        ngx_memcpy(&pool, snap.image.data, sizeof(ngx_slab_pool_t));
+        if (pool.addr == hdr->addr) {
+            rc = zone->state->import_zone(zone, &snap, (uintptr_t) pool.data);
+        }
+    }
+
+    if (munmap(mapping, len) == -1) {
+        ngx_log_error(NGX_LOG_ALERT, file->log, ngx_errno,
+                      "munmap() \"%V\" failed", &file->name);
+    }
+
+    return rc;
+}
+
+#endif
 
 
 static ngx_int_t

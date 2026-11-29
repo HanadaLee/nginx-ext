@@ -32,6 +32,12 @@
 #if (NGX_EXT)
 
 #define NGX_RESTY_SHM_PERSISTENCE  1
+#define NGX_SHM_ZONE_IMPORT        1
+
+struct ngx_shm_zone_s;
+
+typedef ngx_int_t (*ngx_shm_zone_import_pt)(struct ngx_shm_zone_s *zone,
+    ngx_slab_snapshot_t *snap, uintptr_t root);
 
 
 typedef struct {
@@ -52,6 +58,7 @@ typedef struct {
     ngx_file_t                lock;
     ngx_str_t                 tmp;
     ngx_str_t                 old;
+    ngx_shm_zone_import_pt    import_zone;
 } ngx_shm_zone_state_t;
 
 

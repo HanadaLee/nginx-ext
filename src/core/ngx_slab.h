@@ -70,6 +70,30 @@ typedef struct {
 } ngx_slab_state_header_t;
 
 
+typedef struct {
+    uintptr_t    base;
+    ngx_str_t    image;
+} ngx_slab_snapshot_t;
+
+
+/* Disk records can be unaligned.  Copy structures before reading fields. */
+static ngx_inline u_char *
+ngx_slab_snapshot_at(ngx_slab_snapshot_t *snap, uintptr_t addr, size_t size)
+{
+    uintptr_t  off;
+
+    off = addr - snap->base;
+
+    if (addr < snap->base || off > snap->image.len
+        || size > snap->image.len - off)
+    {
+        return NULL;
+    }
+
+    return snap->image.data + off;
+}
+
+
 #endif
 
 
