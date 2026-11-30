@@ -29,14 +29,11 @@
 #define HAVE_INTERCEPT_ERROR_LOG_PATCH
 
 
+typedef struct ngx_shm_zone_s  ngx_shm_zone_t;
+
 #if (NGX_EXT)
 
-#define NGX_RESTY_SHM_PERSISTENCE  1
-#define NGX_SHM_ZONE_IMPORT        1
-
-struct ngx_shm_zone_s;
-
-typedef ngx_int_t (*ngx_shm_zone_import_pt)(struct ngx_shm_zone_s *zone,
+typedef ngx_int_t (*ngx_shm_zone_import_pt)(ngx_shm_zone_t *zone,
     ngx_slab_snapshot_t *snap, uintptr_t root);
 
 
@@ -63,9 +60,6 @@ typedef struct {
 
 
 #endif
-
-
-typedef struct ngx_shm_zone_s  ngx_shm_zone_t;
 
 typedef ngx_int_t (*ngx_shm_zone_init_pt) (ngx_shm_zone_t *zone, void *data);
 typedef ngx_int_t (*ngx_log_intercept_pt) (ngx_log_t *log, ngx_uint_t level,

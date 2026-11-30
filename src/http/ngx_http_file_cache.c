@@ -233,6 +233,7 @@ ngx_http_file_cache_import(ngx_shm_zone_t *zone, ngx_slab_snapshot_t *snap,
     uintptr_t root)
 {
     u_char                      *p;
+    size_t                       offset;
     uintptr_t                    q, head, prev;
     ngx_uint_t                   i;
     ngx_http_file_cache_t       *cache;
@@ -250,18 +251,17 @@ ngx_http_file_cache_import(ngx_shm_zone_t *zone, ngx_slab_snapshot_t *snap,
     }
 
     cache = zone->data;
+    offset = offsetof(ngx_http_file_cache_node_t, queue);
     head = root + offsetof(ngx_http_file_cache_sh_t, queue);
     prev = head;
     q = (uintptr_t) sh.queue.next;
 
     for (i = 0; i < sh.count; i++) {
-        if (q == head || q < offsetof(ngx_http_file_cache_node_t, queue)) {
+        if (q == head || q < offset) {
             return NGX_ERROR;
         }
 
-        p = ngx_slab_snapshot_at(snap,
-                                q - offsetof(ngx_http_file_cache_node_t, queue),
-                                sizeof(*node));
+        p = ngx_slab_snapshot_at(snap, q - offset, sizeof(*node));
         if (p == NULL) {
             return NGX_ERROR;
         }

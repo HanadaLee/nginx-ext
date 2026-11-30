@@ -1804,7 +1804,8 @@ ngx_shm_zone_import(ngx_shm_zone_t *zone, ngx_file_t *file,
         return NGX_ERROR;
     }
 
-    if (hdr->offset < 0 || ngx_file_size(&fi) <= hdr->offset
+    if (hdr->offset < 0
+        || ngx_file_size(&fi) <= hdr->offset
         || (uint64_t) ngx_file_size(&fi) > NGX_MAX_SIZE_T_VALUE
         || (uint64_t) (ngx_file_size(&fi) - hdr->offset) > hdr->size)
     {
@@ -1820,12 +1821,14 @@ ngx_shm_zone_import(ngx_shm_zone_t *zone, ngx_file_t *file,
     }
 
     rc = NGX_ERROR;
+
     snap.base = (uintptr_t) hdr->addr;
     snap.image.data = mapping + hdr->offset;
     snap.image.len = len - (size_t) hdr->offset;
 
     if (snap.image.len >= sizeof(ngx_slab_pool_t)) {
         ngx_memcpy(&pool, snap.image.data, sizeof(ngx_slab_pool_t));
+
         if (pool.addr == hdr->addr) {
             rc = zone->state->import_zone(zone, &snap, (uintptr_t) pool.data);
         }
