@@ -547,23 +547,6 @@ ngx_stream_proxy_handler(ngx_stream_session_t *s)
     ngx_log_debug0(NGX_LOG_DEBUG_STREAM, c->log, 0,
                    "proxy connection handler");
 
-    pctx = ngx_palloc(c->pool, sizeof(ngx_stream_proxy_ctx_t));
-    if (pctx == NULL) {
-        ngx_stream_proxy_finalize(s, NGX_STREAM_INTERNAL_SERVER_ERROR);
-        return;
-    }
-
-#if (NGX_EXT && NGX_EXPR)
-    pctx->connect_timeout = ngx_stream_get_expr_msec_value(s,
-                                                         pscf->connect_timeout);
-    pctx->timeout = ngx_stream_get_expr_msec_value(s, pscf->timeout);
-#else
-    pctx->connect_timeout = pscf->connect_timeout;
-    pctx->timeout = pscf->timeout;
-#endif
-
-    ngx_stream_set_ctx(s, pctx, ngx_stream_proxy_module);
-
     u = ngx_pcalloc(c->pool, sizeof(ngx_stream_upstream_t));
     if (u == NULL) {
         ngx_stream_proxy_finalize(s, NGX_STREAM_INTERNAL_SERVER_ERROR);
@@ -571,6 +554,12 @@ ngx_stream_proxy_handler(ngx_stream_session_t *s)
     }
 
     s->upstream = u;
+
+#if (NGX_EXT && NGX_EXPR)
+    u->connect_timeout = ngx_stream_get_expr_msec_value(s,
+                                                        pscf->connect_timeout);
+    u->timeout = ngx_stream_get_expr_msec_value(s, pscf->timeout);
+#endif
 
     s->log_handler = ngx_stream_proxy_log_error;
 
@@ -965,7 +954,11 @@ ngx_stream_proxy_connect(ngx_stream_session_t *s)
     pc->read->handler = ngx_stream_proxy_connect_handler;
     pc->write->handler = ngx_stream_proxy_connect_handler;
 
+#if (NGX_EXT && NGX_EXPR)
+    ngx_add_timer(pc->write, s->upstream->connect_timeout);
+#else
     ngx_add_timer(pc->write, pscf->connect_timeout);
+#endif
 }
 
 
@@ -1152,7 +1145,9 @@ ngx_stream_proxy_send_proxy_protocol(ngx_stream_session_t *s)
     ssize_t                       n;
     ngx_connection_t             *c, *pc;
     ngx_stream_upstream_t        *u;
+#if !(NGX_EXT && NGX_EXPR)
     ngx_stream_proxy_srv_conf_t  *pscf;
+#endif
     static u_char                 buf[NGX_PROXY_PROTOCOL_MAX_HEADER];
 
     c = s->connection;
@@ -1186,9 +1181,12 @@ ngx_stream_proxy_send_proxy_protocol(ngx_stream_session_t *s)
             return NGX_ERROR;
         }
 
+#if (NGX_EXT && NGX_EXPR)
+        ngx_add_timer(pc->write, s->upstream->timeout);
+#else
         pscf = ngx_stream_get_module_srv_conf(s, ngx_stream_proxy_module);
-
         ngx_add_timer(pc->write, pscf->timeout);
+#endif
 
         pc->write->handler = ngx_stream_proxy_connect_handler;
 
@@ -1476,7 +1474,11 @@ ngx_stream_proxy_ssl_init_connection(ngx_stream_session_t *s)
     if (rc == NGX_AGAIN) {
 
         if (!pc->write->timer_set) {
+#if (NGX_EXT && NGX_EXPR)
+            ngx_add_timer(pc->write, s->upstream->connect_timeout);
+#else
             ngx_add_timer(pc->write, pscf->connect_timeout);
+#endif
         }
 
         pc->ssl->handler = ngx_stream_proxy_ssl_handshake;
@@ -1932,7 +1934,11 @@ ngx_stream_proxy_process_connection(ngx_event_t *ev, ngx_uint_t from_upstream)
                 }
 
                 if (u->connected && !c->read->delayed && !pc->read->delayed) {
+#if (NGX_EXT && NGX_EXPR)
+                    ngx_add_timer(c->write, s->upstream->timeout);
+#else
                     ngx_add_timer(c->write, pscf->timeout);
+#endif
                 }
 
                 return;
@@ -2290,7 +2296,11 @@ ngx_stream_proxy_process(ngx_stream_session_t *s, ngx_uint_t from_upstream,
         }
 
         if (!c->read->delayed && !pc->read->delayed) {
+#if (NGX_EXT && NGX_EXPR)
+            ngx_add_timer(c->write, s->upstream->timeout);
+#else
             ngx_add_timer(c->write, pscf->timeout);
+#endif
 
         } else if (c->write->timer_set) {
             ngx_del_timer(c->write);
@@ -3178,19 +3188,4 @@ ngx_stream_proxy_bind(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
     }
 
     return NGX_CONF_OK;
-}
-
-
-ngx_uint_t
-ngx_stream_proxy_get_next_upstream_tries(ngx_stream_session_t *s)
-{
-    ngx_stream_proxy_srv_conf_t      *pscf;
-
-    pscf = ngx_stream_get_module_srv_conf(s, ngx_stream_proxy_module);
-
-#if (NGX_EXT && NGX_EXPR)
-    return ngx_stream_get_expr_num_value(s, pscf->next_upstream_tries);
-#else
-    return pscf->next_upstream_tries;
-#endif
 }

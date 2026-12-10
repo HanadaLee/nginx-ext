@@ -521,6 +521,12 @@ struct ngx_http_upstream_s {
     ngx_http_upstream_handler_pt     read_event_handler;
     ngx_http_upstream_handler_pt     write_event_handler;
 
+#if (NGX_EXT)
+    ngx_msec_t                       connect_timeout;
+    ngx_msec_t                       send_timeout;
+    ngx_msec_t                       read_timeout;
+#endif
+
     ngx_peer_connection_t            peer;
 
     ngx_event_pipe_t                *pipe;

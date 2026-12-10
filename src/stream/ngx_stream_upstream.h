@@ -134,6 +134,11 @@ typedef struct {
 
 
 typedef struct {
+#if (NGX_EXT && NGX_EXPR)
+    ngx_msec_t                         connect_timeout;
+    ngx_msec_t                         timeout;
+#endif
+
     ngx_peer_connection_t              peer;
 
     ngx_buf_t                          downstream_buf;

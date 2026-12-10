@@ -908,14 +908,19 @@ ngx_http_upstream_init(ngx_http_request_t *r)
 {
     ngx_connection_t     *c;
 
+#if (NGX_EXT)
+    ngx_http_upstream_t  *u;
+#endif
+
     c = r->connection;
 
     ngx_log_debug1(NGX_LOG_DEBUG_HTTP, c->log, 0,
                    "http init upstream, client timer: %d", c->read->timer_set);
 
+#if (NGX_EXT)
     u = r->upstream;
 
-#if (NGX_EXT && NGX_EXPR)
+#if (NGX_EXPR)
     u->connect_timeout =
         ngx_http_upstream_get_msec(r, u->conf->connect_timeout_conf,
                                    u->conf->connect_timeout);
@@ -927,6 +932,7 @@ ngx_http_upstream_init(ngx_http_request_t *r)
     u->connect_timeout = u->conf->connect_timeout;
     u->send_timeout = u->conf->send_timeout;
     u->read_timeout = u->conf->read_timeout;
+#endif
 #endif
 
 #if (NGX_EXT && NGX_CLIENT)
@@ -2418,7 +2424,11 @@ ngx_http_upstream_connect(ngx_http_request_t *r, ngx_http_upstream_t *u)
     u->response_received = 0;
 
     if (rc == NGX_AGAIN) {
+#if (NGX_EXT)
+        ngx_add_timer(c->write, u->connect_timeout);
+#else
         ngx_add_timer(c->write, u->conf->connect_timeout);
+#endif
         return;
     }
 
@@ -2561,7 +2571,11 @@ ngx_http_upstream_ssl_init_connection(ngx_http_request_t *r,
     if (rc == NGX_AGAIN) {
 
         if (!c->write->timer_set) {
+#if (NGX_EXT)
+            ngx_add_timer(c->write, u->connect_timeout);
+#else
             ngx_add_timer(c->write, u->conf->connect_timeout);
+#endif
         }
 
         c->ssl->handler = ngx_http_upstream_ssl_handshake_handler;
@@ -2984,7 +2998,11 @@ ngx_http_upstream_send_request(ngx_http_request_t *r, ngx_http_upstream_t *u,
 
     if (rc == NGX_AGAIN) {
         if (!c->write->ready || u->request_body_blocked) {
+#if (NGX_EXT)
+            ngx_add_timer(c->write, u->send_timeout);
+#else
             ngx_add_timer(c->write, u->conf->send_timeout);
+#endif
 
         } else if (c->write->timer_set) {
             ngx_del_timer(c->write);
@@ -3055,7 +3073,11 @@ ngx_http_upstream_send_request(ngx_http_request_t *r, ngx_http_upstream_t *u,
             return;
         }
 
+#if (NGX_EXT)
+        ngx_add_timer(c->read, u->read_timeout);
+#else
         ngx_add_timer(c->read, u->conf->read_timeout);
+#endif
 
         if (c->read->ready) {
             ngx_http_upstream_process_header(r, u);
@@ -4711,7 +4733,11 @@ ngx_http_upstream_send_response(ngx_http_request_t *r, ngx_http_upstream_t *u)
         p->cyclic_temp_file = 0;
     }
 
+#if (NGX_EXT)
+    p->read_timeout = u->read_timeout;
+#else
     p->read_timeout = u->conf->read_timeout;
+#endif
     p->send_timeout = clcf->send_timeout;
     p->send_lowat = clcf->send_lowat;
 
@@ -4983,7 +5009,11 @@ ngx_http_upstream_process_upgraded(ngx_http_request_t *r,
     }
 
     if (upstream->write->active && !upstream->write->ready) {
+#if (NGX_EXT)
+        ngx_add_timer(upstream->write, u->send_timeout);
+#else
         ngx_add_timer(upstream->write, u->conf->send_timeout);
+#endif
 
     } else if (upstream->write->timer_set) {
         ngx_del_timer(upstream->write);
@@ -5002,7 +5032,11 @@ ngx_http_upstream_process_upgraded(ngx_http_request_t *r,
     }
 
     if (upstream->read->active && !upstream->read->ready) {
+#if (NGX_EXT)
+        ngx_add_timer(upstream->read, u->read_timeout);
+#else
         ngx_add_timer(upstream->read, u->conf->read_timeout);
+#endif
 
     } else if (upstream->read->timer_set) {
         ngx_del_timer(upstream->read);
@@ -5227,7 +5261,11 @@ ngx_http_upstream_process_non_buffered_request(ngx_http_request_t *r,
     }
 
     if (upstream->read->active && !upstream->read->ready) {
+#if (NGX_EXT)
+        ngx_add_timer(upstream->read, u->read_timeout);
+#else
         ngx_add_timer(upstream->read, u->conf->read_timeout);
+#endif
 
     } else if (upstream->read->timer_set) {
         ngx_del_timer(upstream->read);
