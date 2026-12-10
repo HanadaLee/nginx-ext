@@ -109,8 +109,10 @@ static void ngx_http_upstream_dummy_handler(ngx_http_request_t *r,
 static void ngx_http_upstream_next(ngx_http_request_t *r,
     ngx_http_upstream_t *u, ngx_uint_t ft_type);
 static void ngx_http_upstream_cleanup(void *data);
+#if !(NGX_EXT)
 static void ngx_http_upstream_finalize_request(ngx_http_request_t *r,
     ngx_http_upstream_t *u, ngx_int_t rc);
+#endif
 
 static ngx_int_t ngx_http_upstream_process_header_line(ngx_http_request_t *r,
     ngx_table_elt_t *h, ngx_uint_t offset);
@@ -903,6 +905,58 @@ ngx_http_upstream_create(ngx_http_request_t *r)
 }
 
 
+#if (NGX_EXT)
+
+ngx_int_t
+ngx_http_upstream_create_next(ngx_http_request_t *r)
+{
+    ngx_int_t             rc;
+    ngx_http_upstream_t  *u;
+#if (NGX_HTTP_CACHE)
+    ngx_http_cache_t     *cache;
+#endif
+
+    u = r->upstream;
+    if (u == NULL || u->cleanup == NULL || u->state == NULL || u->header_sent) {
+        return NGX_ERROR;
+    }
+
+    u->state->header_time = ngx_current_msec - u->start_time;
+
+    if (u->peer.notify) {
+        u->peer.notify(&u->peer, u->peer.data, NGX_HTTP_UPSTREAM_NOTIFY_HEADER);
+    }
+
+    /* The response body has not been drained.  Retain the cache fill. */
+    u->keepalive = 0;
+#if (NGX_HTTP_CACHE)
+    cache = r->cache;
+    r->cache = NULL;
+#endif
+
+    ngx_http_upstream_finalize_request(r, u, NGX_DECLINED);
+    rc = ngx_http_upstream_create(r);
+
+#if (NGX_HTTP_CACHE)
+    r->cache = cache;
+#endif
+
+    if (rc != NGX_OK) {
+        return NGX_ERROR;
+    }
+
+    r->upstream->continuation = 1;
+#if (NGX_HTTP_CACHE)
+    r->upstream->cache_status = u->cache_status;
+    r->upstream->cacheable = u->cacheable;
+#endif
+
+    return NGX_OK;
+}
+
+#endif
+
+
 void
 ngx_http_upstream_init(ngx_http_request_t *r)
 {
@@ -1000,7 +1054,11 @@ ngx_http_upstream_init_request(ngx_http_request_t *r)
 
 #if (NGX_HTTP_CACHE)
 
+#if (NGX_EXT)
+    if (u->conf->cache && !u->continuation) {
+#else
     if (u->conf->cache) {
+#endif
         ngx_int_t  rc;
 
         rc = ngx_http_upstream_cache(r, u);
@@ -1176,7 +1234,11 @@ ngx_http_upstream_init_request(ngx_http_request_t *r)
 
         uscfp = umcf->upstreams.elts;
 
+#if (NGX_EXT)
+        for (i = 0; !u->continuation && i < umcf->upstreams.nelts; i++) {
+#else
         for (i = 0; i < umcf->upstreams.nelts; i++) {
+#endif
 
             uscf = uscfp[i];
 
@@ -3528,6 +3590,12 @@ again:
     }
 
 done:
+
+#if (NGX_EXT)
+    if (rc == NGX_DONE) {
+        return;
+    }
+#endif
 
     if (rc == NGX_HTTP_UPSTREAM_INVALID_HEADER) {
 
@@ -6097,7 +6165,11 @@ ngx_http_upstream_cleanup(void *data)
 }
 
 
+#if (NGX_EXT)
+void
+#else
 static void
+#endif
 ngx_http_upstream_finalize_request(ngx_http_request_t *r,
     ngx_http_upstream_t *u, ngx_int_t rc)
 {

@@ -620,6 +620,9 @@ struct ngx_http_upstream_s {
     unsigned                         request_body_blocked:1;
     unsigned                         header_sent:1;
     unsigned                         response_received:1;
+#if (NGX_EXT)
+    unsigned                         continuation:1;
+#endif
 };
 
 
@@ -651,6 +654,11 @@ ngx_int_t ngx_http_upstream_prepare_ssl_name(ngx_http_request_t *r,
 #endif
 
 ngx_int_t ngx_http_upstream_create(ngx_http_request_t *r);
+#if (NGX_EXT)
+ngx_int_t ngx_http_upstream_create_next(ngx_http_request_t *r);
+void ngx_http_upstream_finalize_request(ngx_http_request_t *r,
+    ngx_http_upstream_t *u, ngx_int_t rc);
+#endif
 void ngx_http_upstream_init(ngx_http_request_t *r);
 ngx_int_t ngx_http_upstream_non_buffered_filter_init(void *data);
 ngx_int_t ngx_http_upstream_non_buffered_filter(void *data, ssize_t bytes);
