@@ -2419,6 +2419,12 @@ ngx_http_proxy_create_request(ngx_http_request_t *r)
         b->last = ngx_cpymem(b->last, ngx_http_proxy_version_11,
                              sizeof(ngx_http_proxy_version_11) - 1);
 
+#if (NGX_EXT)
+        if (u->resolved) {
+            u->init_dynamic_peer = ngx_http_proxy_dynamic_init_peer;
+        }
+#endif
+
     } else {
         b->last = ngx_cpymem(b->last, ngx_http_proxy_version,
                              sizeof(ngx_http_proxy_version) - 1);

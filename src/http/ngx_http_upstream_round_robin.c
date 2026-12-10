@@ -711,6 +711,12 @@ ngx_http_upstream_create_round_robin_peer(ngx_http_request_t *r,
     r->upstream->peer.save_session = ngx_http_upstream_empty_save_session;
 #endif
 
+#if (NGX_EXT)
+    if (r->upstream->init_dynamic_peer) {
+        return r->upstream->init_dynamic_peer(r);
+    }
+#endif
+
     return NGX_OK;
 }
 

@@ -2479,6 +2479,15 @@ ngx_http_upstream_ssl_init_connection(ngx_http_request_t *r,
         return;
     }
 
+#if (NGX_EXT)
+    if (u->ssl_name_prepared) {
+        if (ngx_http_upstream_ssl_name(r, u, c) != NGX_OK) {
+            ngx_http_upstream_finalize_request(r, u, NGX_HTTP_BAD_GATEWAY);
+            return;
+        }
+
+    } else
+#endif
 #if (NGX_EXT && NGX_EXPR)
     if (ngx_http_upstream_get_flag(r, u->conf->ssl_server_name_conf,
                                    u->conf->ssl_server_name)
@@ -2705,6 +2714,37 @@ ngx_http_upstream_ssl_save_session(ngx_connection_t *c)
 }
 
 
+#if (NGX_EXT)
+
+ngx_int_t
+ngx_http_upstream_prepare_ssl_name(ngx_http_request_t *r,
+    ngx_http_upstream_t *u)
+{
+    u->ssl_name_prepared = 0;
+    u->ssl_name = u->resolved->host;
+
+#if (NGX_EXPR)
+    u->ssl_sni = ngx_http_upstream_get_flag(r,
+                                                u->conf->ssl_server_name_conf,
+                                                u->conf->ssl_server_name);
+#else
+    u->ssl_sni = u->conf->ssl_server_name;
+#endif
+
+    if (u->ssl_sni || u->conf->ssl_verify) {
+        if (ngx_http_upstream_ssl_name(r, u, NULL) != NGX_OK) {
+            return NGX_ERROR;
+        }
+    }
+
+    u->ssl_name_prepared = 1;
+
+    return NGX_OK;
+}
+
+#endif
+
+
 static ngx_int_t
 ngx_http_upstream_ssl_name(ngx_http_request_t *r, ngx_http_upstream_t *u,
     ngx_connection_t *c)
@@ -2714,6 +2754,16 @@ ngx_http_upstream_ssl_name(ngx_http_request_t *r, ngx_http_upstream_t *u,
     ngx_int_t   rc;
 #endif
     ngx_str_t   name;
+
+#if (NGX_EXT)
+    if (u->ssl_name_prepared) {
+        name = u->ssl_name;
+        if (!u->ssl_sni) {
+            goto done;
+        }
+        goto sni;
+    }
+#endif
 
 #if (NGX_EXT && NGX_EXPR)
     rc = ngx_http_upstream_get_complex(r, u->conf->ssl_name_conf,
@@ -2763,6 +2813,12 @@ ngx_http_upstream_ssl_name(ngx_http_request_t *r, ngx_http_upstream_t *u,
         name.len = p - name.data;
     }
 
+#if (NGX_EXT)
+    if (c == NULL) {
+        goto done;
+    }
+#endif
+
 #if (NGX_EXT && NGX_EXPR)
     if (!ngx_http_upstream_get_flag(r, u->conf->ssl_server_name_conf,
                                     u->conf->ssl_server_name))
@@ -2772,6 +2828,10 @@ ngx_http_upstream_ssl_name(ngx_http_request_t *r, ngx_http_upstream_t *u,
 #endif
         goto done;
     }
+
+#if (NGX_EXT)
+sni:
+#endif
 
 #ifdef SSL_CTRL_SET_TLSEXT_HOSTNAME
 

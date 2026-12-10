@@ -574,6 +574,12 @@ struct ngx_http_upstream_s {
     ngx_int_t                      (*rewrite_cookie)(ngx_http_request_t *r,
                                          ngx_table_elt_t *h);
 
+#if (NGX_EXT)
+    ngx_int_t                      (*init_dynamic_peer)(ngx_http_request_t *r);
+    unsigned                         ssl_name_prepared:1;
+    unsigned                         ssl_sni:1;
+#endif
+
     ngx_msec_t                       start_time;
 
     ngx_http_upstream_state_t       *state;
@@ -638,6 +644,11 @@ extern ngx_http_upstream_cache_background_init_pt
     ngx_http_upstream_cache_background_init;
 #endif
 
+
+#if (NGX_EXT && NGX_HTTP_SSL)
+ngx_int_t ngx_http_upstream_prepare_ssl_name(ngx_http_request_t *r,
+    ngx_http_upstream_t *u);
+#endif
 
 ngx_int_t ngx_http_upstream_create(ngx_http_request_t *r);
 void ngx_http_upstream_init(ngx_http_request_t *r);
