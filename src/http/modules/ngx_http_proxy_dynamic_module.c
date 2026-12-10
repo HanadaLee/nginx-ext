@@ -14,6 +14,9 @@
 
 
 #define NGX_HTTP_PROXY_DYNAMIC_KEY_MAX         2048
+#define NGX_HTTP_PROXY_DYNAMIC_SESSIONS        512
+#define NGX_HTTP_PROXY_DYNAMIC_SESSION_BYTES   (4 * 1024 * 1024)
+#define NGX_HTTP_PROXY_DYNAMIC_TICKET_MAX      16384
 
 
 typedef struct {
@@ -25,6 +28,14 @@ typedef struct {
     ngx_rbtree_t                      sockets;
     ngx_rbtree_node_t                 socket_sentinel;
     ngx_queue_t                       lru;
+
+#if (NGX_HTTP_SSL)
+    ngx_uint_t                        count;
+    size_t                            bytes;
+    ngx_rbtree_t                      sessions;
+    ngx_rbtree_node_t                 session_sentinel;
+    ngx_queue_t                       tickets;
+#endif
 
     ngx_http_proxy_dynamic_check_pt   check;
 } ngx_http_proxy_dynamic_pool_t;
@@ -45,6 +56,15 @@ typedef struct {
 
 
 typedef struct {
+    ngx_str_node_t                    node;
+    ngx_queue_t                       queue;
+    time_t                            expires;
+    size_t                            len;
+    unsigned                          once:1;
+} ngx_http_proxy_dynamic_ticket_t;
+
+
+typedef struct {
     ngx_http_request_t               *request;
     ngx_http_proxy_dynamic_pool_t    *pool;
     void                             *data;
@@ -56,6 +76,21 @@ typedef struct {
     ngx_uint_t                        requests;
     unsigned                          stale:1;
 } ngx_http_proxy_dynamic_peer_t;
+
+
+#if (NGX_HTTP_SSL)
+
+typedef struct {
+    ngx_http_proxy_dynamic_pool_t    *pool;
+    ngx_str_t                         key;
+    ngx_http_proxy_dynamic_ticket_t  *pending;
+    time_t                            valid_until;
+    unsigned                          verify:1;
+    unsigned                          eligible:1;
+    unsigned                          disabled:1;
+} ngx_http_proxy_dynamic_ssl_t;
+
+#endif
 
 
 static void *ngx_http_proxy_dynamic_create_main_conf(ngx_conf_t *cf);
@@ -75,6 +110,13 @@ static void ngx_http_proxy_dynamic_idle_read_handler(ngx_event_t *ev);
 static void ngx_http_proxy_dynamic_dummy_write_handler(ngx_event_t *ev);
 
 #if (NGX_HTTP_SSL)
+static ngx_int_t ngx_http_proxy_dynamic_ssl_set_session(
+    ngx_peer_connection_t *pc, void *data);
+static void ngx_http_proxy_dynamic_ssl_dummy_save_session(
+    ngx_peer_connection_t *pc, void *data);
+static void ngx_http_proxy_dynamic_ssl_update_session_reuse(ngx_connection_t *c,
+    ngx_uint_t ok);
+static void ngx_http_proxy_dynamic_ssl_cleanup_session_cache(void *data);
 static time_t ngx_http_proxy_dynamic_ssl_peer_valid_until(ngx_connection_t *c);
 #endif
 
@@ -144,6 +186,11 @@ ngx_module_t  ngx_http_proxy_dynamic_module = {
 };
 
 
+#if (NGX_HTTP_SSL)
+static int  ngx_http_proxy_dynamic_ssl_index = -1;
+#endif
+
+
 static void *
 ngx_http_proxy_dynamic_create_main_conf(ngx_conf_t *cf)
 {
@@ -167,6 +214,10 @@ ngx_http_proxy_dynamic_init_main_conf(ngx_conf_t *cf, void *conf)
 {
     ngx_http_proxy_dynamic_pool_t  *pool = conf;
 
+#if (NGX_HTTP_SSL)
+    ngx_pool_cleanup_t             *cln;
+#endif
+
     ngx_conf_init_uint_value(pool->max, 0);
     ngx_conf_init_msec_value(pool->time, 3600000);
     ngx_conf_init_msec_value(pool->timeout, 60000);
@@ -178,6 +229,28 @@ ngx_http_proxy_dynamic_init_main_conf(ngx_conf_t *cf, void *conf)
     ngx_queue_init(&pool->lru);
     ngx_rbtree_init(&pool->sockets, &pool->socket_sentinel,
                     ngx_str_rbtree_insert_value);
+
+#if (NGX_HTTP_SSL)
+    ngx_queue_init(&pool->tickets);
+    ngx_rbtree_init(&pool->sessions, &pool->session_sentinel,
+                    ngx_str_rbtree_insert_value);
+
+    if (ngx_http_proxy_dynamic_ssl_index == -1) {
+        ngx_http_proxy_dynamic_ssl_index =
+            SSL_get_ex_new_index(0, NULL, NULL, NULL, NULL);
+        if (ngx_http_proxy_dynamic_ssl_index == -1) {
+            return NGX_CONF_ERROR;
+        }
+    }
+
+    cln = ngx_pool_cleanup_add(cf->pool, 0);
+    if (cln == NULL) {
+        return NGX_CONF_ERROR;
+    }
+
+    cln->handler = ngx_http_proxy_dynamic_ssl_cleanup_session_cache;
+    cln->data = pool;
+#endif
 
     return NGX_CONF_OK;
 }
@@ -235,7 +308,7 @@ ngx_http_proxy_dynamic_header_equals(ngx_str_t *value, const char *s,
 ngx_int_t
 ngx_http_proxy_dynamic_init_peer(ngx_http_request_t *r)
 {
-    ngx_uint_t                          i, requests;
+    ngx_uint_t                          i, requests, tls;
     ngx_table_elt_t                    *h;
     ngx_list_part_t                    *part;
     ngx_http_upstream_t                *u;
@@ -253,8 +326,10 @@ ngx_http_proxy_dynamic_init_peer(ngx_http_request_t *r)
     dlcf = ngx_http_get_module_loc_conf(r, ngx_http_proxy_dynamic_module);
 
     requests = (dlcf->requests > 1) ? dlcf->requests : 0;
+    tls = 0;
 
 #if (NGX_HTTP_SSL)
+    tls = u->ssl && u->conf->ssl_session_reuse;
     if (u->ssl && u->conf->ssl_certificate
         && u->conf->ssl_certificate->value.len)
     {
@@ -271,7 +346,7 @@ ngx_http_proxy_dynamic_init_peer(ngx_http_request_t *r)
         return NGX_OK;
     }
 
-    if (!requests || (pool->check && !pool->check(r))) {
+    if ((!requests && !tls) || (pool->check && !pool->check(r))) {
         return NGX_OK;
     }
 
@@ -324,7 +399,7 @@ ngx_http_proxy_dynamic_init_peer(ngx_http_request_t *r)
         }
     }
 
-    if (!requests) {
+    if (!requests && !tls) {
         return NGX_OK;
     }
 
@@ -344,6 +419,11 @@ ngx_http_proxy_dynamic_init_peer(ngx_http_request_t *r)
     u->peer.get = ngx_http_proxy_dynamic_get_peer;
     u->peer.free = ngx_http_proxy_dynamic_free_peer;
     u->peer.notify = dp->notify ? ngx_http_proxy_dynamic_notify_peer : NULL;
+
+#if (NGX_HTTP_SSL)
+    u->peer.set_session = ngx_http_proxy_dynamic_ssl_set_session;
+    u->peer.save_session = ngx_http_proxy_dynamic_ssl_dummy_save_session;
+#endif
 
     return NGX_OK;
 }
@@ -531,6 +611,13 @@ ngx_http_proxy_dynamic_free_peer(ngx_peer_connection_t *pc, void *data,
     valid = !(state & NGX_PEER_FAILED) && c != NULL
             && u->headers_in.status_n >= 200 && u->headers_in.status_n != 401
             && u->headers_in.status_n != 407 && !u->headers_in.www_authenticate;
+
+#if (NGX_HTTP_SSL)
+    if (c && c->ssl) {
+        ngx_http_proxy_dynamic_ssl_update_session_reuse(c, valid);
+    }
+#endif
+
     if (pc->cached && (state & NGX_PEER_FAILED)) {
         dp->stale = 1;
     }
@@ -692,6 +779,174 @@ ngx_http_proxy_dynamic_close_connection(ngx_connection_t *c)
 
 #if (NGX_HTTP_SSL)
 
+static void
+ngx_http_proxy_dynamic_ssl_free_session_entry(
+    ngx_http_proxy_dynamic_pool_t *pool,
+    ngx_http_proxy_dynamic_ticket_t *ticket)
+{
+    pool->count--;
+    pool->bytes -= ticket->len;
+    ngx_explicit_memzero(ticket + 1, ticket->len);
+    ngx_free(ticket);
+}
+
+
+static void
+ngx_http_proxy_dynamic_ssl_remove_cached_session(
+    ngx_http_proxy_dynamic_pool_t *pool,
+    ngx_http_proxy_dynamic_ticket_t *ticket)
+{
+    ngx_rbtree_delete(&pool->sessions, &ticket->node.node);
+    ngx_queue_remove(&ticket->queue);
+    ngx_http_proxy_dynamic_ssl_free_session_entry(pool, ticket);
+}
+
+
+static void
+ngx_http_proxy_dynamic_ssl_cleanup_session_cache(void *data)
+{
+    ngx_http_proxy_dynamic_pool_t    *pool = data;
+
+    ngx_http_proxy_dynamic_ticket_t  *ticket;
+
+    while (!ngx_queue_empty(&pool->tickets)) {
+        ticket = ngx_queue_data(ngx_queue_last(&pool->tickets),
+                                ngx_http_proxy_dynamic_ticket_t, queue);
+        ngx_http_proxy_dynamic_ssl_remove_cached_session(pool, ticket);
+    }
+}
+
+
+static void
+ngx_http_proxy_dynamic_ssl_discard_pending_session(void *data)
+{
+    ngx_http_proxy_dynamic_ssl_t  *peer = data;
+
+    if (peer->pending) {
+        ngx_http_proxy_dynamic_ssl_free_session_entry(peer->pool,
+                                                      peer->pending);
+        peer->pending = NULL;
+    }
+}
+
+
+static void
+ngx_http_proxy_dynamic_ssl_cache_pending_session(
+    ngx_http_proxy_dynamic_ssl_t *peer)
+{
+    ngx_http_proxy_dynamic_ticket_t  *ticket, *old;
+
+    ticket = peer->pending;
+    if (peer->valid_until) {
+        ticket->expires = ngx_min(ticket->expires, peer->valid_until);
+    }
+
+    if (ticket->expires <= ngx_time()) {
+        ngx_http_proxy_dynamic_ssl_discard_pending_session(peer);
+        return;
+    }
+
+    old = (ngx_http_proxy_dynamic_ticket_t *) ngx_str_rbtree_lookup(
+              &peer->pool->sessions, &peer->key, ticket->node.node.key);
+    if (old) {
+        ngx_http_proxy_dynamic_ssl_remove_cached_session(peer->pool, old);
+    }
+
+    ngx_rbtree_insert(&peer->pool->sessions, &ticket->node.node);
+    ngx_queue_insert_head(&peer->pool->tickets, &ticket->queue);
+    peer->pending = NULL;
+}
+
+
+static void
+ngx_http_proxy_dynamic_ssl_save_session(ngx_connection_t *c)
+{
+    int                               len;
+    long                              ttl;
+    u_char                           *p;
+    time_t                            now, start;
+    ngx_ssl_session_t                *session;
+    ngx_http_proxy_dynamic_ssl_t     *peer;
+    ngx_http_proxy_dynamic_ticket_t  *ticket;
+    ngx_http_proxy_dynamic_pool_t    *pool;
+
+    peer = SSL_get_ex_data(c->ssl->connection,
+                           ngx_http_proxy_dynamic_ssl_index);
+    if (peer == NULL || peer->disabled || ngx_exiting || ngx_terminate) {
+        return;
+    }
+
+    session = ngx_ssl_get0_session(c);
+    if (session == NULL) {
+        return;
+    }
+
+    len = i2d_SSL_SESSION(session, NULL);
+    if (len <= 0 || len > NGX_HTTP_PROXY_DYNAMIC_TICKET_MAX) {
+        return;
+    }
+
+    now = ngx_time();
+    start = SSL_SESSION_get_time(session);
+    ttl = SSL_SESSION_get_timeout(session);
+    if (ttl <= 0 || start > now || now - start >= ttl) {
+        return;
+    }
+
+    pool = peer->pool;
+    ngx_http_proxy_dynamic_ssl_discard_pending_session(peer);
+
+    while (pool->count >= NGX_HTTP_PROXY_DYNAMIC_SESSIONS
+           || pool->bytes + len > NGX_HTTP_PROXY_DYNAMIC_SESSION_BYTES)
+    {
+        if (ngx_queue_empty(&pool->tickets)) {
+            return;
+        }
+
+        ticket = ngx_queue_data(ngx_queue_last(&pool->tickets),
+                                ngx_http_proxy_dynamic_ticket_t, queue);
+        ngx_http_proxy_dynamic_ssl_remove_cached_session(pool, ticket);
+    }
+
+    ticket = ngx_alloc(sizeof(*ticket) + len + peer->key.len, c->log);
+    if (ticket == NULL) {
+        return;
+    }
+
+    p = (u_char *) (ticket + 1);
+    if (i2d_SSL_SESSION(session, &p) != len) {
+        ngx_explicit_memzero(ticket + 1, len);
+        ngx_free(ticket);
+        return;
+    }
+
+    ticket->len = len;
+    ticket->expires = now + ngx_min(600, ttl - (now - start));
+    ticket->once = 0;
+
+#ifdef TLS1_3_VERSION
+    ticket->once = SSL_SESSION_get_protocol_version(session) >= TLS1_3_VERSION;
+#endif
+
+    ticket->node.str.data = p;
+    ticket->node.str.len = peer->key.len;
+    ngx_memcpy(p, peer->key.data, peer->key.len);
+    ticket->node.node.key = ngx_crc32_short(p, peer->key.len);
+
+    pool->count++;
+    pool->bytes += len;
+    peer->pending = ticket;
+    if (peer->eligible) {
+        ngx_http_proxy_dynamic_ssl_cache_pending_session(peer);
+    }
+}
+
+
+/*
+ * A resumed session may not expose a fresh verified chain.  Its original
+ * trust deadline is carried by the ticket; a new socket must not outlive it.
+ */
+
 static time_t
 ngx_http_proxy_dynamic_ssl_peer_valid_until(ngx_connection_t *c)
 {
@@ -700,14 +955,17 @@ ngx_http_proxy_dynamic_ssl_peer_valid_until(ngx_connection_t *c)
     int     i, days, seconds;
     time_t  limit, now;
     X509   *cert;
-    STACK_OF(X509)         *chain;
+    STACK_OF(X509)          *chain;
+    ngx_http_proxy_dynamic_ssl_t  *peer;
 
+    peer = SSL_get_ex_data(c->ssl->connection,
+                           ngx_http_proxy_dynamic_ssl_index);
     now = ngx_time();
-    limit = now + 86400;
+    limit = peer && peer->valid_until ? peer->valid_until : now + 86400;
 
     chain = SSL_get0_verified_chain(c->ssl->connection);
     if (chain == NULL || sk_X509_num(chain) == 0) {
-        return 0;
+        return peer ? peer->valid_until : 0;
     }
 
     for (i = 0; i < sk_X509_num(chain); i++) {
@@ -732,6 +990,157 @@ ngx_http_proxy_dynamic_ssl_peer_valid_until(ngx_connection_t *c)
 #endif
 }
 
+
+static void
+ngx_http_proxy_dynamic_ssl_update_session_reuse(ngx_connection_t *c,
+    ngx_uint_t ok)
+{
+    time_t                         until;
+    ngx_http_proxy_dynamic_ssl_t  *peer;
+
+    peer = SSL_get_ex_data(c->ssl->connection,
+                           ngx_http_proxy_dynamic_ssl_index);
+    if (peer == NULL) {
+        return;
+    }
+
+    if (!ok) {
+        peer->disabled = 1;
+        ngx_http_proxy_dynamic_ssl_discard_pending_session(peer);
+        return;
+    }
+
+    if (!peer->disabled) {
+        if (peer->verify && !peer->eligible) {
+            until = ngx_http_proxy_dynamic_ssl_peer_valid_until(c);
+            if (until <= ngx_time()) {
+                peer->disabled = 1;
+                ngx_http_proxy_dynamic_ssl_discard_pending_session(peer);
+                return;
+            }
+
+            peer->valid_until = until;
+        }
+
+        peer->eligible = 1;
+        if (peer->pending) {
+            ngx_http_proxy_dynamic_ssl_cache_pending_session(peer);
+        }
+    }
+}
+
+
+static ngx_int_t
+ngx_http_proxy_dynamic_ssl_set_session(ngx_peer_connection_t *pc, void *data)
+{
+    ngx_http_proxy_dynamic_peer_t  *dp = data;
+
+    SSL_CTX                          *ctx;
+    ngx_str_t                         parts[6];
+    const char                       *sni;
+    const u_char                     *p, *end;
+    ngx_connection_t                 *c;
+    ngx_ssl_session_t                *session;
+    ngx_http_upstream_t              *u;
+    ngx_pool_cleanup_t               *cln;
+    ngx_http_proxy_dynamic_ssl_t     *peer;
+    ngx_http_proxy_dynamic_ticket_t  *ticket;
+
+    c = pc->connection;
+    u = dp->request->upstream;
+    c->ssl->save_session = NULL;
+    if (SSL_get_certificate(c->ssl->connection) != NULL
+        || u->ssl_name.len == 0)
+    {
+        return NGX_OK;
+    }
+
+    ctx = SSL_get_SSL_CTX(c->ssl->connection);
+    sni = SSL_get_servername(c->ssl->connection, TLSEXT_NAMETYPE_host_name);
+
+    parts[0].data = (u_char *) &ctx;
+    parts[0].len = sizeof(ctx);
+    parts[1].data = (u_char *) pc->sockaddr;
+    parts[1].len = pc->socklen;
+    parts[2].data = pc->local ? (u_char *) pc->local->sockaddr : NULL;
+    parts[2].len = pc->local ? pc->local->socklen : 0;
+    parts[3].data = (u_char *) sni;
+    parts[3].len = sni ? ngx_strlen(sni) : 0;
+    parts[4] = u->ssl_name;
+    parts[5] = u->ssl_alpn_protocol;
+
+    peer = ngx_pcalloc(c->pool, sizeof(ngx_http_proxy_dynamic_ssl_t));
+    if (peer == NULL
+        || ngx_http_proxy_dynamic_build_key(c->pool, &peer->key, parts, 6)
+           != NGX_OK)
+    {
+        return NGX_OK;
+    }
+
+    cln = ngx_pool_cleanup_add(c->pool, 0);
+    if (cln == NULL
+        || !SSL_set_ex_data(c->ssl->connection,
+                            ngx_http_proxy_dynamic_ssl_index, peer))
+    {
+        return NGX_OK;
+    }
+
+    peer->pool = dp->pool;
+    peer->verify = u->conf->ssl_verify;
+
+    cln->handler = ngx_http_proxy_dynamic_ssl_discard_pending_session;
+    cln->data = peer;
+    c->ssl->save_session = ngx_http_proxy_dynamic_ssl_save_session;
+
+    ticket = (ngx_http_proxy_dynamic_ticket_t *) ngx_str_rbtree_lookup(
+                 &dp->pool->sessions, &peer->key,
+                 ngx_crc32_short(peer->key.data, peer->key.len));
+    if (ticket == NULL) {
+        return NGX_OK;
+    }
+
+    if (ticket->expires <= ngx_time()) {
+        ngx_http_proxy_dynamic_ssl_remove_cached_session(dp->pool, ticket);
+        return NGX_OK;
+    }
+
+    p = (u_char *) (ticket + 1);
+    end = p + ticket->len;
+
+    session = d2i_SSL_SESSION(NULL, &p, ticket->len);
+    if (session == NULL || p != end
+        || ngx_ssl_set_session(c, session) != NGX_OK)
+    {
+        if (session) {
+            ngx_ssl_free_session(session);
+        }
+
+        ngx_http_proxy_dynamic_ssl_remove_cached_session(dp->pool, ticket);
+        ERR_clear_error();
+        return NGX_OK;
+    }
+
+    ngx_ssl_free_session(session);
+    peer->valid_until = ticket->expires;
+    if (ticket->once) {
+        ngx_http_proxy_dynamic_ssl_remove_cached_session(dp->pool, ticket);
+
+    } else {
+        ngx_queue_remove(&ticket->queue);
+        ngx_queue_insert_head(&dp->pool->tickets, &ticket->queue);
+    }
+
+    return NGX_OK;
+}
+
+
+static void
+ngx_http_proxy_dynamic_ssl_dummy_save_session(ngx_peer_connection_t *pc,
+    void *data)
+{
+    /* The SSL connection owns the asynchronous new-session callback. */
+    return;
+}
 
 #endif
 
