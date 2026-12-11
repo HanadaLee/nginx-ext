@@ -613,6 +613,7 @@ struct ngx_http_upstream_s {
     unsigned                         error:1;
 #if (NGX_EXT)
     unsigned                         error_page:1;
+    unsigned                         continuation:1;
 #endif
 
     unsigned                         request_sent:1;
@@ -620,9 +621,6 @@ struct ngx_http_upstream_s {
     unsigned                         request_body_blocked:1;
     unsigned                         header_sent:1;
     unsigned                         response_received:1;
-#if (NGX_EXT)
-    unsigned                         continuation:1;
-#endif
 };
 
 
