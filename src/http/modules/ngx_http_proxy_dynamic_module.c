@@ -74,6 +74,7 @@ typedef struct {
     ngx_str_t                         key;
     ngx_http_proxy_dynamic_idle_t    *borrowed;
     ngx_uint_t                        requests;
+    uint32_t                          hash;
     unsigned                          stale:1;
 } ngx_http_proxy_dynamic_peer_t;
 
@@ -85,6 +86,7 @@ typedef struct {
     ngx_str_t                         key;
     ngx_http_proxy_dynamic_ticket_t  *pending;
     time_t                            valid_until;
+    uint32_t                          hash;
     unsigned                          verify:1;
     unsigned                          eligible:1;
     unsigned                          disabled:1;
@@ -541,14 +543,15 @@ ngx_http_proxy_dynamic_get_peer(ngx_peer_connection_t *pc, void *data)
         return NGX_OK;
     }
 
+    dp->hash = ngx_crc32_short(dp->key.data, dp->key.len);
+
     if (dp->stale) {
         dp->stale = 0;
         return NGX_OK;
     }
 
     item = (ngx_http_proxy_dynamic_idle_t *) ngx_str_rbtree_lookup(
-               &dp->pool->sockets, &dp->key,
-               ngx_crc32_short(dp->key.data, dp->key.len));
+               &dp->pool->sockets, &dp->key, dp->hash);
     if (item == NULL) {
         return NGX_OK;
     }
@@ -663,7 +666,7 @@ ngx_http_proxy_dynamic_free_peer(ngx_peer_connection_t *pc, void *data,
         item->closing = 0;
     }
 
-    item->node.node.key = ngx_crc32_short(dp->key.data, dp->key.len);
+    item->node.node.key = dp->hash;
     ngx_rbtree_insert(&pool->sockets, &item->node.node);
     ngx_queue_insert_head(&pool->lru, &item->queue);
     pool->idle++;
@@ -931,7 +934,7 @@ ngx_http_proxy_dynamic_ssl_save_session(ngx_connection_t *c)
     ticket->node.str.data = p;
     ticket->node.str.len = peer->key.len;
     ngx_memcpy(p, peer->key.data, peer->key.len);
-    ticket->node.node.key = ngx_crc32_short(p, peer->key.len);
+    ticket->node.node.key = peer->hash;
 
     pool->count++;
     pool->bytes += len;
@@ -1086,6 +1089,7 @@ ngx_http_proxy_dynamic_ssl_set_session(ngx_peer_connection_t *pc, void *data)
     }
 
     peer->pool = dp->pool;
+    peer->hash = ngx_crc32_short(peer->key.data, peer->key.len);
     peer->verify = u->conf->ssl_verify;
 
     cln->handler = ngx_http_proxy_dynamic_ssl_discard_pending_session;
@@ -1093,8 +1097,7 @@ ngx_http_proxy_dynamic_ssl_set_session(ngx_peer_connection_t *pc, void *data)
     c->ssl->save_session = ngx_http_proxy_dynamic_ssl_save_session;
 
     ticket = (ngx_http_proxy_dynamic_ticket_t *) ngx_str_rbtree_lookup(
-                 &dp->pool->sessions, &peer->key,
-                 ngx_crc32_short(peer->key.data, peer->key.len));
+                 &dp->pool->sessions, &peer->key, peer->hash);
     if (ticket == NULL) {
         return NGX_OK;
     }
