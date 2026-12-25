@@ -3745,6 +3745,11 @@ ngx_resolver_process_srv(ngx_resolver_t *r, u_char *buf, size_t n,
         ngx_queue_remove(&rn->queue);
 
 #if (NGX_EXT)
+        rn->naddrs = 0;
+#if (NGX_HAVE_INET6)
+        rn->naddrs6 = 0;
+#endif
+
         ngx_resolver_query_success(r, rn);
         rn->valid = ngx_resolver_valid(r, rn->ttl);
 #else
@@ -3787,6 +3792,11 @@ ngx_resolver_process_srv(ngx_resolver_t *r, u_char *buf, size_t n,
         rn->u.cname = name.data;
 
 #if (NGX_EXT)
+        rn->naddrs = 0;
+#if (NGX_HAVE_INET6)
+        rn->naddrs6 = 0;
+#endif
+
         ngx_resolver_query_success(r, rn);
         rn->valid = ngx_resolver_valid(r, rn->ttl);
 #else
@@ -7221,10 +7231,21 @@ cached:
         return NGX_OK;
     }
 
-    naddrs = stale->naddrs;
+    /* ngx_resolver_export() uses both address counts directly. */
+
+    naddrs = 0;
+
+    if (stale->naddrs != (u_short) -1
 #if (NGX_HAVE_INET6)
-    naddrs += stale->naddrs6;
+        && stale->naddrs6 != (u_short) -1
 #endif
+       )
+    {
+        naddrs = stale->naddrs;
+#if (NGX_HAVE_INET6)
+        naddrs += stale->naddrs6;
+#endif
+    }
 
     if (naddrs) {
         addrs = ngx_resolver_export(r, stale, 1);
