@@ -3295,6 +3295,9 @@ ngx_chain_t *
 ngx_ssl_send_chain(ngx_connection_t *c, ngx_chain_t *in, off_t limit)
 {
     int           n;
+#if (NGX_EXT)
+    size_t        record_size;
+#endif
     ngx_uint_t    flush;
     ssize_t       send, size, file_size;
     ngx_buf_t    *buf;
@@ -3415,27 +3418,27 @@ ngx_ssl_send_chain(ngx_connection_t *c, ngx_chain_t *in, off_t limit)
 
         if (c->ssl->dynamic_record.timeout > 0) {
 
-            if (ngx_current_msec - c->ssl->dynamic_record_last_write >
-                c->ssl->dynamic_record.timeout)
+            if (ngx_current_msec - c->ssl->dynamic_record_last_write
+                > c->ssl->dynamic_record.timeout)
             {
-                buf->end = buf->start + c->ssl->dynamic_record.low_size;
                 c->ssl->dynamic_record_records_sent = 0;
+            }
+
+            if (c->ssl->dynamic_record_records_sent
+                > c->ssl->dynamic_record.threshold * 2)
+            {
+                record_size = c->ssl->buffer_size;
+
+            } else if (c->ssl->dynamic_record_records_sent
+                       > c->ssl->dynamic_record.threshold)
+            {
+                record_size = c->ssl->dynamic_record.high_size;
 
             } else {
-                if (c->ssl->dynamic_record_records_sent >
-                    c->ssl->dynamic_record.threshold * 2)
-                {
-                    buf->end = buf->start + c->ssl->buffer_size;
-
-                } else if (c->ssl->dynamic_record_records_sent >
-                           c->ssl->dynamic_record.threshold)
-                {
-                    buf->end = buf->start + c->ssl->dynamic_record.high_size;
-
-                } else {
-                    buf->end = buf->start + c->ssl->dynamic_record.low_size;
-                }
+                record_size = c->ssl->dynamic_record.low_size;
             }
+
+            buf->end = buf->start + ngx_min(record_size, c->ssl->buffer_size);
         }
 #endif
 

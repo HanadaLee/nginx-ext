@@ -1012,6 +1012,10 @@ ngx_http_ssl_servername(ngx_ssl_conn_t *ssl_conn, int *ad, void *arg)
 
     c->ssl->buffer_size = sscf->buffer_size;
 
+#if (NGX_EXT)
+    c->ssl->dynamic_record = sscf->ssl.dynamic_record;
+#endif
+
     if (sscf->ssl.ctx) {
         if (SSL_set_SSL_CTX(ssl_conn, sscf->ssl.ctx) == NULL) {
             goto error;
