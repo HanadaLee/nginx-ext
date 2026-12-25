@@ -2128,12 +2128,6 @@ ngx_http_proxy_create_request(ngx_http_request_t *r)
     {
         return NGX_ERROR;
     }
-
-    ngx_memzero(&e, sizeof(ngx_http_script_engine_t));
-    e.ip = headers->values->elts;
-    e.request = r;
-    e.flushed = 1;
-    e.skip = 1;
 #endif
 
     le.ip = headers->lengths->elts;
@@ -2153,15 +2147,6 @@ ngx_http_proxy_create_request(ngx_http_request_t *r)
             lcode = *(ngx_http_script_len_code_pt *) le.ip;
         }
         le.ip += sizeof(uintptr_t);
-
-#if (NGX_EXT)
-        while (*(uintptr_t *) e.ip) {
-            code = *(ngx_http_script_code_pt *) e.ip;
-            code((ngx_http_script_engine_t *) &e);
-        }
-
-        e.ip += sizeof(uintptr_t);
-#endif
 
         if (val_len == 0) {
             continue;
