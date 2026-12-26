@@ -94,6 +94,14 @@ static ngx_inline ngx_int_t ngx_slab_header_next_hexnum(uint64_t *res,
     u_char **p, u_char *end, ngx_log_t *log);
 static ngx_int_t ngx_slab_save_pages(ngx_slab_pool_t *pool, off_t header_off,
     ngx_file_t *file);
+static ngx_int_t ngx_slab_check_pages(ngx_slab_pool_t *pool,
+    ngx_slab_pool_t *saved);
+static ngx_int_t ngx_slab_check_chunks(ngx_slab_pool_t *pool,
+    ngx_slab_page_t *page);
+static size_t ngx_slab_object_size(ngx_slab_pool_t *pool, void *ptr);
+static ngx_int_t ngx_slab_check_list(ngx_slab_pool_t *pool,
+    ngx_slab_page_t *head, ngx_slab_page_t *page, ngx_uint_t shift,
+    ngx_uint_t *left);
 static ngx_int_t ngx_slab_read_pages(ngx_slab_pool_t *pool, ngx_file_t *file,
     off_t meta_offset);
 
@@ -866,25 +874,27 @@ ngx_slab_write_header(ngx_slab_state_header_t *hdr, ngx_file_t *file)
     size = (u_char *) pool->end - (u_char *) pool;
 
     /*
-     * header format (ASCII):
-     *  "magic_id;<hex_addr>;<hex_size>;<data_offset>;<sign_len>;[fill]"
-     * Example:
-     *  "angie-shm-001;7cdef54;16384;42;33;***"
-     *
-     * Signature is written right after header, then data
+     * Keep the fixed header size and the first four hexadecimal fields.
+     * Use the padding for the page size and the publishing master pid.
      */
 
-    /* offset to slab data from file start */
+    if (sign->len == 0 || sign->len > sizeof(buf)) {
+        return NGX_ERROR;
+    }
+
     hdr->offset = NGX_SLAB_HEADER_LEN + sign->len;
 
-    len = ngx_sprintf(buf, "%s;%xL;%xL;%xL;%xL;", NGX_SLAB_MAGICK,
-                      ngx_slab_addr_to_u64(pool), size, hdr->offset, sign->len)
+    len = ngx_snprintf(buf, sizeof(buf), "%s;%xL;%xL;%xL;%xL;%xui;%xui;",
+                       NGX_SLAB_MAGICK, ngx_slab_addr_to_u64(pool),
+                       (uint64_t) size, (uint64_t) hdr->offset,
+                       (uint64_t) sign->len, ngx_pagesize, (ngx_uint_t) ngx_pid)
           - buf;
 
-    /* fill in the rest of buf with asterisks, so we always have full header */
-    if (len < sizeof(buf)) {
-        ngx_memset(buf + len, '*', sizeof(buf) - len);
+    if (len == sizeof(buf)) {
+        return NGX_ERROR;
     }
+
+    ngx_memset(buf + len, '*', sizeof(buf) - len);
 
     n = ngx_write_file(file, buf, sizeof(buf), 0);
     if (n < 0) {
@@ -912,8 +922,8 @@ ngx_slab_read_header(ngx_slab_state_header_t *hdr, ngx_file_t *file)
 {
     u_char     *p, *end;
     ssize_t     n;
+    uint64_t    addr, size, off, pagesize;
     ngx_str_t   token, sign;
-    uint64_t    addr, size, off;
 
     u_char      buf[NGX_SLAB_HEADER_LEN];
 
@@ -954,8 +964,6 @@ ngx_slab_read_header(ngx_slab_state_header_t *hdr, ngx_file_t *file)
         return NGX_ERROR;
     }
 
-    hdr->addr = ngx_slab_u64_to_addr(addr);
-
     /* zone size */
 
     if (ngx_slab_header_next_hexnum(&size, &p, end, file->log) != NGX_OK) {
@@ -963,8 +971,6 @@ ngx_slab_read_header(ngx_slab_state_header_t *hdr, ngx_file_t *file)
                       "failed to get size from zone file \"%V\"", &file->name);
         return NGX_ERROR;
     }
-
-    hdr->size = size;
 
     /* data offset in file */
 
@@ -975,7 +981,24 @@ ngx_slab_read_header(ngx_slab_state_header_t *hdr, ngx_file_t *file)
         return NGX_ERROR;
     }
 
-    hdr->offset = off;
+    if (ngx_pagesize_shift <= 3
+        || ngx_pagesize_shift - 1 > NGX_SLAB_SHIFT_MASK
+        || ngx_pagesize != ((ngx_uint_t) 1 << ngx_pagesize_shift)
+        || (addr & (ngx_pagesize - 1))
+        || size / ngx_pagesize < 2
+        || size > NGX_MAX_SIZE_T_VALUE
+        || addr > (uintptr_t) -1 - size
+        || off > 2 * NGX_SLAB_HEADER_LEN
+        || size > NGX_MAX_OFF_T_VALUE - off)
+    {
+        ngx_log_error(NGX_LOG_ERR, file->log, 0,
+                      "invalid zone bounds in \"%V\"", &file->name);
+        return NGX_ERROR;
+    }
+
+    hdr->addr = ngx_slab_u64_to_addr(addr);
+    hdr->size = (size_t) size;
+    hdr->offset = (off_t) off;
 
     /* signature len */
     if (ngx_slab_header_next_hexnum(&size, &p, end, file->log) != NGX_OK) {
@@ -987,7 +1010,7 @@ ngx_slab_read_header(ngx_slab_state_header_t *hdr, ngx_file_t *file)
 
     if (hdr->signature.len != size) {
         ngx_log_error(NGX_LOG_ERR, file->log, 0,
-                      "signature differs in size: expected %ui found %ui "
+                      "signature differs in size: expected %uz found %uL "
                       "in zone file \"%V\"",
                       hdr->signature.len, size, &file->name);
         return NGX_ERROR;
@@ -1001,7 +1024,34 @@ ngx_slab_read_header(ngx_slab_state_header_t *hdr, ngx_file_t *file)
         return NGX_ERROR;
     }
 
-    sign.len = size;
+    if (off != NGX_SLAB_HEADER_LEN + size) {
+        ngx_log_error(NGX_LOG_ERR, file->log, 0,
+                      "invalid zone offset in \"%V\"", &file->name);
+        return NGX_ERROR;
+    }
+
+    hdr->writer = 0;
+
+    if (p < end && *p != '*') {
+        if (ngx_slab_header_next_hexnum(&pagesize, &p, end, file->log)
+            != NGX_OK
+            || pagesize != ngx_pagesize
+            || ngx_slab_header_next_hexnum(&hdr->writer, &p, end, file->log)
+               != NGX_OK)
+        {
+            ngx_log_error(NGX_LOG_ERR, file->log, 0,
+                          "invalid zone header in \"%V\"", &file->name);
+            return NGX_ERROR;
+        }
+    }
+
+    while (p < end) {
+        if (*p++ != '*') {
+            return NGX_ERROR;
+        }
+    }
+
+    sign.len = (size_t) size;
     sign.data = buf;
 
     n = ngx_read_file(file, buf, sign.len, NGX_SLAB_HEADER_LEN);
@@ -1016,7 +1066,7 @@ ngx_slab_read_header(ngx_slab_state_header_t *hdr, ngx_file_t *file)
         return NGX_ERROR;
     }
 
-    if (ngx_strncmp(hdr->signature.data, sign.data, sign.len) != 0) {
+    if (ngx_memcmp(hdr->signature.data, sign.data, sign.len) != 0) {
         ngx_log_error(NGX_LOG_ERR, file->log, 0,
                       "the signature differs: expected: \"%V\" found \"%V\" "
                       "in zone file \"%V\"",
@@ -1056,18 +1106,44 @@ static ngx_inline ngx_int_t
 ngx_slab_header_next_hexnum(uint64_t *res, u_char **p, u_char *end,
     ngx_log_t *log)
 {
-    ngx_int_t  num;
+    u_char     c;
+    uint64_t   num, digit, max;
     ngx_str_t  token;
 
-    if (ngx_slab_header_next_token(&token, p, end) != NGX_OK) {
+    if (ngx_slab_header_next_token(&token, p, end) != NGX_OK
+        || token.len == 0)
+    {
         return NGX_ERROR;
     }
 
-    num = ngx_hextoi(token.data, token.len);
-    if (num == NGX_ERROR) {
-        ngx_log_error(NGX_LOG_ALERT, log, 0,
-                      "shm zone file header number conversion failed");
-        return NGX_ERROR;
+    max = (uint64_t) -1;
+    num = 0;
+
+    while (token.len--) {
+        c = *token.data++;
+
+        if (c >= '0' && c <= '9') {
+            digit = c - '0';
+
+        } else if (c >= 'a' && c <= 'f') {
+            digit = c - 'a' + 10;
+
+        } else if (c >= 'A' && c <= 'F') {
+            digit = c - 'A' + 10;
+
+        } else {
+            ngx_log_error(NGX_LOG_ALERT, log, 0,
+                          "shm zone file header number conversion failed");
+            return NGX_ERROR;
+        }
+
+        if (num > (max - digit) / 16) {
+            ngx_log_error(NGX_LOG_ALERT, log, 0,
+                          "shm zone file header number conversion failed");
+            return NGX_ERROR;
+        }
+
+        num = num * 16 + digit;
     }
 
     if (num == 0) {
@@ -1076,7 +1152,7 @@ ngx_slab_header_next_hexnum(uint64_t *res, u_char **p, u_char *end,
         return NGX_ERROR;
     }
 
-    *res = (uint64_t) num;
+    *res = num;
 
     return NGX_OK;
 }
@@ -1131,9 +1207,9 @@ failed:
 static ngx_int_t
 ngx_slab_save_pages(ngx_slab_pool_t *pool, off_t header_off, ngx_file_t *file)
 {
+    void             *page_addr;
     off_t             off;
     ssize_t           n;
-    void             *page_addr;
     ngx_uint_t        i, npages;
     ngx_slab_page_t  *page;
 #if (NGX_DEBUG)
@@ -1142,7 +1218,7 @@ ngx_slab_save_pages(ngx_slab_pool_t *pool, off_t header_off, ngx_file_t *file)
     pages_saved = 0;
 #endif
 
-    npages = ((char *) pool->end - (char *) pool->start) / ngx_pagesize;
+    npages = pool->last - pool->pages;
 
     for (i = 0; i < npages; i++) {
 
@@ -1176,111 +1252,420 @@ ngx_slab_save_pages(ngx_slab_pool_t *pool, off_t header_off, ngx_file_t *file)
 
 
 ngx_int_t
-ngx_slab_restore_pool(ngx_slab_state_header_t *hdr, ngx_file_t *file)
+ngx_slab_read_pool(ngx_slab_state_header_t *hdr, ngx_file_t *file,
+    ngx_slab_pool_t *pool, ngx_slab_pool_t *saved)
 {
-    size_t            ns;
-    ssize_t           n;
-    ngx_uint_t        i;
-    ngx_slab_pool_t   fpool, *pool;
+    size_t     len, pages, start;
+    ssize_t    n;
+    uintptr_t  base, data, log, end;
 
-    struct {
-        u_char       *data;
-        size_t        size;
-    } parts[3];
-
-    /*
-     * we are restoring from file:
-     *
-     * metadata (at hdr.offset):
-     * +---------------------------------------------+
-     * |- head of free page list and free page count |
-     * |- pointers to users' data and log context    |
-     * |- array of slots                             |
-     * |- array of stats                             |
-     * |- array of pages metadata                    |
-     * +---------------------------------------------+
-     *
-     * - pages itself (at offset from pool start + metadata offset)
-     */
-
-    pool = (ngx_slab_pool_t *) hdr->addr;
-
-    if (ngx_slab_read_header(hdr, file) != NGX_OK) {
+    if (pool == NULL || pool->addr != pool || pool->min_shift != 3
+        || pool->min_size != ((size_t) 1 << pool->min_shift)
+        || ngx_slab_exact_shift < pool->min_shift
+        || ngx_slab_read_header(hdr, file) != NGX_OK
+        || hdr->size != (size_t) (pool->end - (u_char *) pool))
+    {
         return NGX_ERROR;
     }
 
-    if ((u_char *) pool != hdr->addr) {
-        ngx_log_error(NGX_LOG_ALERT, file->log, 0,
-                      "attempt to restore pool into incorrect address, file "
-                      "\"%V\"", &file->name);
-
+    if (ngx_fd_info(file->fd, &file->info) == NGX_FILE_ERROR) {
+        ngx_log_error(NGX_LOG_ERR, file->log, ngx_errno,
+                      ngx_fd_info_n " \"%V\" failed", &file->name);
         return NGX_ERROR;
     }
 
-    n = ngx_read_file(file, (u_char *) &fpool, sizeof(ngx_slab_pool_t),
+    if (!ngx_is_file(&file->info)
+        || ngx_file_size(&file->info) <= hdr->offset
+        || (uint64_t) ngx_file_size(&file->info) > NGX_MAX_SIZE_T_VALUE
+        || (uint64_t) (ngx_file_size(&file->info) - hdr->offset) > hdr->size)
+    {
+        goto invalid;
+    }
+
+    /* Also verify the implicit page size of untagged 001 snapshots. */
+
+    len = (size_t) (ngx_file_size(&file->info) - hdr->offset);
+    start = pool->start - (u_char *) pool;
+    pages = pool->last - pool->pages;
+
+    if (start > len || pages == 0
+        || pages > (hdr->size - start) / ngx_pagesize
+        || (len - start) % ngx_pagesize != 0
+        || (len - start) / ngx_pagesize > pages)
+    {
+        goto invalid;
+    }
+
+    n = ngx_read_file(file, (u_char *) saved, sizeof(ngx_slab_pool_t),
                       hdr->offset);
     if (n != sizeof(ngx_slab_pool_t)) {
-        ngx_log_error(NGX_LOG_ERR, file->log, 0,
-                      "failed to read metadata from zone file \"%V\"",
-                      &file->name);
+        goto invalid;
+    }
+
+    /* Compare offsets with the fresh pool, even for a relocated import. */
+
+    base = (uintptr_t) hdr->addr;
+    end = base + len;
+    data = (uintptr_t) saved->data;
+    log = (uintptr_t) saved->log_ctx;
+
+    if (saved->addr != hdr->addr
+        || saved->min_shift != pool->min_shift
+        || saved->min_size != pool->min_size
+        || (uintptr_t) saved->end != base + hdr->size
+        || (uintptr_t) saved->start != base + start
+        || (uintptr_t) saved->stats - base
+           != (uintptr_t) pool->stats - (uintptr_t) pool
+        || (uintptr_t) saved->pages - base
+           != (uintptr_t) pool->pages - (uintptr_t) pool
+        || (uintptr_t) saved->last - base
+           != (uintptr_t) pool->last - (uintptr_t) pool
+        || saved->pfree > pages
+        || (data && (data < base + start || data >= end
+                     || (data & (pool->min_size - 1))))
+        || (log != base + offsetof(ngx_slab_pool_t, zero)
+            && (log < base + start || log >= end)))
+    {
+        goto invalid;
+    }
+
+    return NGX_OK;
+
+invalid:
+
+    ngx_log_error(NGX_LOG_ERR, file->log, 0,
+                  "invalid slab layout in zone file \"%V\"", &file->name);
+
+    return NGX_ERROR;
+}
+
+
+ngx_int_t
+ngx_slab_restore_pool(ngx_slab_state_header_t *hdr, ngx_file_t *file)
+{
+    u_char           *p;
+    size_t            len;
+    ssize_t           n;
+    ngx_slab_pool_t   saved, *pool;
+
+    pool = hdr->addr;
+
+    if (ngx_slab_read_pool(hdr, file, pool, &saved) != NGX_OK
+        || hdr->addr != pool)
+    {
         return NGX_ERROR;
     }
+
+    /* Only the freshly initialized pool supplies destinations and sizes. */
+
+    p = (u_char *) ngx_slab_slots(pool);
+    len = (u_char *) pool->last - p;
 
     ngx_shmtx_lock(&pool->mutex);
 
-    /* head of list of pages */
-    pool->free = fpool.free;
-    pool->pages = fpool.pages;
-    pool->last = fpool.last;
+    n = ngx_read_file(file, p, len, hdr->offset + (p - (u_char *) pool));
 
-    /* number of free pages */
-    pool->pfree = fpool.pfree;
-
-    /* allocated by pool users from pool */
-    pool->data = fpool.data;
-    pool->log_ctx = fpool.log_ctx;
-
-    ns = ngx_pagesize_shift - pool->min_shift;
-
-    parts[0].data = (u_char *) ngx_slab_slots(pool);
-    parts[0].size = sizeof(ngx_slab_page_t) * ns;
-    parts[1].data = (u_char *) pool->stats;
-    parts[1].size = sizeof(ngx_slab_stat_t) * ns;
-    parts[2].data = (u_char *) pool->pages;
-    parts[2].size = sizeof(ngx_slab_page_t) * pool->pages->slab;
-
-    for (i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
-        n = ngx_read_file(file, parts[i].data, parts[i].size,
-                          parts[i].data - (u_char *) pool + hdr->offset);
-        if (n != (ssize_t) parts[i].size) {
-            ngx_log_error(NGX_LOG_ERR, file->log, 0,
-                          "failed to read %uz slab bytes from zone file "
-                          "\"%V\"", parts[i].size, &file->name);
-            goto failed;
-        }
+    if (n != (ssize_t) len
+        || ngx_slab_read_pages(pool, file, hdr->offset) != NGX_OK
+        || ngx_slab_check_pages(pool, &saved) != NGX_OK)
+    {
+        ngx_log_error(NGX_LOG_ERR, file->log, 0,
+                      "invalid slab data in zone file \"%V\"", &file->name);
+        ngx_shmtx_unlock(&pool->mutex);
+        return NGX_ERROR;
     }
 
-    if (ngx_slab_read_pages(pool, file, hdr->offset) != NGX_OK) {
-        goto failed;
-    }
+    pool->free.next = saved.free.next;
+    pool->pfree = saved.pfree;
+    pool->data = saved.data;
+    pool->log_ctx = saved.log_ctx;
 
     ngx_shmtx_unlock(&pool->mutex);
 
     return NGX_OK;
+}
 
-failed:
 
-    ngx_shmtx_unlock(&pool->mutex);
+static ngx_int_t
+ngx_slab_check_pages(ngx_slab_pool_t *pool, ngx_slab_pool_t *saved)
+{
+    size_t            len;
+    ngx_uint_t        i, n, busy, left, pfree;
+    ngx_slab_page_t  *page, *slots;
 
-    return NGX_ERROR;
+    left = 0;
+    pfree = 0;
+
+    /* Account for every run before walking any links from disk. */
+
+    for (page = pool->pages; page < pool->last; page += n) {
+
+        if (ngx_slab_page_type(page) != NGX_SLAB_PAGE) {
+            if (ngx_slab_check_chunks(pool, page) != NGX_OK) {
+                return NGX_ERROR;
+            }
+
+            n = 1;
+            left += (page->next != NULL);
+            continue;
+        }
+
+        busy = page->slab & NGX_SLAB_PAGE_START;
+        n = page->slab & ~NGX_SLAB_PAGE_START;
+
+        if (n == 0 || n > (ngx_uint_t) (pool->last - page)) {
+            return NGX_ERROR;
+        }
+
+        if (busy != 0) {
+            if (page->next != NULL || page->prev != 0) {
+                return NGX_ERROR;
+            }
+
+        } else {
+            if (page->next == NULL) {
+                return NGX_ERROR;
+            }
+
+            pfree += n;
+            left++;
+        }
+
+        for (i = 1; i < n; i++) {
+            if (page[i].next
+                || page[i].slab != (busy ? NGX_SLAB_PAGE_BUSY : 0)
+                || (busy && page[i].prev))
+            {
+                return NGX_ERROR;
+            }
+
+            /* Free runs use the last page to coalesce with a neighbor. */
+
+            if (busy == 0) {
+                page[i].prev = (i == n - 1) ? (uintptr_t) page : 0;
+            }
+        }
+    }
+
+    if (pfree != saved->pfree
+        || ngx_slab_check_list(pool, &pool->free, saved->free.next, 0, &left)
+           != NGX_OK)
+    {
+        return NGX_ERROR;
+    }
+
+    slots = ngx_slab_slots(pool);
+    n = ngx_pagesize_shift - pool->min_shift;
+
+    for (i = 0; i < n; i++) {
+        if (ngx_slab_check_list(pool, &slots[i], slots[i].next,
+                                i + pool->min_shift, &left)
+            != NGX_OK)
+        {
+            return NGX_ERROR;
+        }
+
+        slots[i].prev = 0;
+    }
+
+    if (left != 0
+        || (saved->data != NULL
+            && !ngx_slab_object_size(pool, saved->data)))
+    {
+        return NGX_ERROR;
+    }
+
+    if (saved->log_ctx != &pool->zero) {
+        len = ngx_slab_object_size(pool, saved->log_ctx);
+
+        if (len == 0 || ngx_strnlen(saved->log_ctx, len) == len) {
+            return NGX_ERROR;
+        }
+    }
+
+    return NGX_OK;
+}
+
+
+static ngx_int_t
+ngx_slab_check_chunks(ngx_slab_pool_t *pool, ngx_slab_page_t *page)
+{
+    uintptr_t   mask, *bitmap;
+    ngx_uint_t  i, n, full, shift, type;
+
+    type = ngx_slab_page_type(page);
+    shift = page->slab & NGX_SLAB_SHIFT_MASK;
+
+    if (type == NGX_SLAB_EXACT) {
+        if (page->slab == 0) {
+            return NGX_ERROR;
+        }
+
+        full = (page->slab == NGX_SLAB_BUSY);
+
+    } else if (type == NGX_SLAB_BIG) {
+        if (shift <= ngx_slab_exact_shift || shift >= ngx_pagesize_shift) {
+            return NGX_ERROR;
+        }
+
+        mask = ((uintptr_t) 1 << (ngx_pagesize >> shift)) - 1;
+        mask <<= NGX_SLAB_MAP_SHIFT;
+
+        if (!(page->slab & mask) || (page->slab & ~mask) != shift) {
+            return NGX_ERROR;
+        }
+
+        full = ((page->slab & mask) == mask);
+
+    } else {
+        if (page->slab != shift || shift < pool->min_shift
+            || shift >= ngx_slab_exact_shift)
+        {
+            return NGX_ERROR;
+        }
+
+        bitmap = (uintptr_t *) ngx_slab_page_addr(pool, page);
+        n = (ngx_pagesize >> shift) / ((1 << shift) * 8);
+        n = ngx_max(n, 1);
+
+        for (i = 0; i < n; i++) {
+            mask = (uintptr_t) 1 << (i % (8 * sizeof(uintptr_t)));
+
+            if (!(bitmap[i / (8 * sizeof(uintptr_t))] & mask)) {
+                return NGX_ERROR;
+            }
+        }
+
+        n = (ngx_pagesize >> shift) / (8 * sizeof(uintptr_t));
+
+        for (i = 0; i < n && bitmap[i] == NGX_SLAB_BUSY; i++) { /* void */ }
+
+        full = (i == n);
+    }
+
+    if (full != 0) {
+        return (page->next == NULL && page->prev == type) ? NGX_OK : NGX_ERROR;
+    }
+
+    return page->next != NULL ? NGX_OK : NGX_ERROR;
+}
+
+
+static size_t
+ngx_slab_object_size(ngx_slab_pool_t *pool, void *ptr)
+{
+    size_t            off, size;
+    uintptr_t         bits, *bitmap;
+    ngx_uint_t        i, n, shift, type;
+    ngx_slab_page_t  *page;
+
+    /* The address and page descriptors have already been range checked. */
+
+    off = (uintptr_t) ptr - (uintptr_t) pool->start;
+    page = &pool->pages[off >> ngx_pagesize_shift];
+    off &= ngx_pagesize - 1;
+    type = ngx_slab_page_type(page);
+
+    if (type == NGX_SLAB_PAGE) {
+        if (off || !(page->slab & NGX_SLAB_PAGE_START)
+            || page->slab == NGX_SLAB_PAGE_BUSY)
+        {
+            return 0;
+        }
+
+        return (page->slab & ~NGX_SLAB_PAGE_START) * ngx_pagesize;
+    }
+
+    shift = (type == NGX_SLAB_EXACT) ? ngx_slab_exact_shift
+                                     : page->slab & NGX_SLAB_SHIFT_MASK;
+
+    size = (size_t) 1 << shift;
+
+    if (off & (size - 1)) {
+        return 0;
+    }
+
+    i = off >> shift;
+
+    if (type == NGX_SLAB_SMALL) {
+        n = (ngx_pagesize >> shift) / (size * 8);
+
+        if (i < ngx_max(n, 1)) {
+            return 0;
+        }
+
+        bitmap = (uintptr_t *) ngx_slab_page_addr(pool, page);
+        bits = bitmap[i / (8 * sizeof(uintptr_t))];
+        i %= 8 * sizeof(uintptr_t);
+
+    } else {
+        bits = page->slab;
+
+        if (type == NGX_SLAB_BIG) {
+            i += NGX_SLAB_MAP_SHIFT;
+        }
+    }
+
+    return (bits & ((uintptr_t) 1 << i)) ? size : 0;
+}
+
+
+static ngx_int_t
+ngx_slab_check_list(ngx_slab_pool_t *pool, ngx_slab_page_t *head,
+    ngx_slab_page_t *page, ngx_uint_t shift, ngx_uint_t *left)
+{
+    uintptr_t         off;
+    ngx_uint_t        type, size;
+    ngx_slab_page_t  *prev;
+
+    prev = head;
+
+    while (page != head) {
+        off = (uintptr_t) page - (uintptr_t) pool->pages;
+
+        if (*left == 0 || (uintptr_t) page < (uintptr_t) pool->pages
+            || (uintptr_t) page >= (uintptr_t) pool->last
+            || off % sizeof(ngx_slab_page_t) != 0)
+        {
+            return NGX_ERROR;
+        }
+
+        page = pool->pages + off / sizeof(ngx_slab_page_t);
+
+        if (ngx_slab_page_prev(page) != prev || page->next == NULL) {
+            return NGX_ERROR;
+        }
+
+        type = ngx_slab_page_type(page);
+
+        if (type == NGX_SLAB_PAGE) {
+            size = 0;
+
+        } else if (type == NGX_SLAB_EXACT) {
+            size = ngx_slab_exact_shift;
+
+        } else {
+            size = page->slab & NGX_SLAB_SHIFT_MASK;
+        }
+
+        if (size != shift) {
+            return NGX_ERROR;
+        }
+
+        (*left)--;
+        prev = page;
+        page = page->next;
+    }
+
+    return NGX_OK;
 }
 
 
 static ngx_int_t
 ngx_slab_read_pages(ngx_slab_pool_t *pool, ngx_file_t *file, off_t meta_offset)
 {
-    off_t             off;
     void             *page_addr;
+    off_t             off;
     ssize_t           n;
     ngx_uint_t        i, npages;
     ngx_slab_page_t  *page;
@@ -1290,7 +1675,7 @@ ngx_slab_read_pages(ngx_slab_pool_t *pool, ngx_file_t *file, off_t meta_offset)
     pages_read = 0;
 #endif
 
-    npages = ((char *) pool->end - (char *) pool->start) / ngx_pagesize;
+    npages = pool->last - pool->pages;
 
     for (i = 0; i < npages; i++) {
 
@@ -1304,6 +1689,10 @@ ngx_slab_read_pages(ngx_slab_pool_t *pool, ngx_file_t *file, off_t meta_offset)
 
         off = (u_char *) page_addr - (u_char *) pool;
         off += meta_offset;
+
+        if (off > ngx_file_size(&file->info) - (off_t) ngx_pagesize) {
+            return NGX_ERROR;
+        }
 
         n = ngx_read_file(file, (u_char *) page_addr, ngx_pagesize, off);
         if (n != (ssize_t) ngx_pagesize) {

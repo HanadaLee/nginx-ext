@@ -311,7 +311,7 @@ ngx_http_file_cache_init(ngx_shm_zone_t *shm_zone, void *data)
     size_t                  len;
     ngx_uint_t              n;
     ngx_http_file_cache_t  *cache;
-#if (NGX_EXT)
+#if (NGX_EXT && !(NGX_WIN32))
     ngx_queue_t                 *q;
     ngx_http_file_cache_node_t  *fcn;
 #endif
@@ -359,13 +359,14 @@ ngx_http_file_cache_init(ngx_shm_zone_t *shm_zone, void *data)
         cache->bsize = ngx_fs_bsize(cache->path->name.data);
         cache->max_size /= cache->bsize;
 
-#if (NGX_EXT)
+#if (NGX_EXT && !(NGX_WIN32))
         cache->sh->rbtree.insert = ngx_http_file_cache_rbtree_insert_value;
         cache->shpool->log_nomem = 0;
 
         /*
          * An on-disk snapshot has no surviving refresh or commit owner.
          * A live reload keeps these fields in the ocache branch above.
+         * On Windows, an existing mapping may belong to live workers.
          */
 
         for (q = ngx_queue_head(&cache->sh->queue);
@@ -403,9 +404,16 @@ ngx_http_file_cache_init(ngx_shm_zone_t *shm_zone, void *data)
     cache->sh->count = 0;
     cache->sh->watermark = (ngx_uint_t) -1;
 
+#if (NGX_EXT)
+    if (cache->bsize == 0) {
+        cache->bsize = ngx_fs_bsize(cache->path->name.data);
+        cache->max_size /= cache->bsize;
+    }
+#else
     cache->bsize = ngx_fs_bsize(cache->path->name.data);
 
     cache->max_size /= cache->bsize;
+#endif
 
     len = sizeof(" in cache keys zone \"\"") + shm_zone->shm.name.len;
 

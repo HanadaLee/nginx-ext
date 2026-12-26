@@ -22,7 +22,11 @@ static void ngx_shutdown_timer_handler(ngx_event_t *ev);
 #if (NGX_EXT)
 static ngx_inline ngx_int_t ngx_fn_extend(ngx_pool_t *pool, ngx_str_t *fn,
     ngx_str_t *base, const char *ext);
+static ngx_int_t ngx_shm_zone_open(ngx_shm_zone_t *zone);
 static ngx_int_t ngx_shm_zone_restore(ngx_shm_zone_t *zone);
+static ngx_int_t ngx_shm_zone_file_rename_old(ngx_shm_zone_state_t *zstate);
+static ngx_int_t ngx_shm_zone_restore_empty(ngx_cycle_t *cycle,
+    ngx_shm_zone_t *zone);
 #if (NGX_HAVE_PERSISTENT_SHM)
 static ngx_int_t ngx_shm_zone_import(ngx_shm_zone_t *zone, ngx_file_t *file,
     ngx_slab_state_header_t *hdr);
@@ -30,8 +34,7 @@ static ngx_int_t ngx_shm_zone_import(ngx_shm_zone_t *zone, ngx_file_t *file,
 static ngx_int_t ngx_consume_zones(ngx_cycle_t *cycle);
 static ngx_int_t ngx_shm_zone_file_acquire(ngx_shm_zone_state_t *zstate,
     ngx_uint_t wr);
-static void ngx_shm_zone_file_release(ngx_shm_zone_state_t *zstate,
-    ngx_uint_t discard);
+static void ngx_shm_zone_file_release(ngx_shm_zone_state_t *zstate);
 #endif
 
 
@@ -455,7 +458,7 @@ ngx_init_cycle(ngx_cycle_t *old_cycle)
         shm_zone[i].shm.log = cycle->log;
 
 #if (NGX_EXT)
-        if (shm_zone[i].state) {
+        if (shm_zone[i].state != NULL) {
             shm_zone[i].state->file.log = cycle->log;
             shm_zone[i].state->lock.log = cycle->log;
         }
@@ -515,34 +518,77 @@ ngx_init_cycle(ngx_cycle_t *old_cycle)
         }
 
 #if (NGX_EXT)
-        if (shm_zone[i].restore && shm_zone[i].state->import_zone) {
-            shm_zone[i].shm.addr = NULL;
+        if (!ngx_test_config && shm_zone[i].state != NULL
+            && ngx_shm_zone_open(&shm_zone[i]) != NGX_OK)
+        {
+            goto failed;
         }
 #endif
 
+#if (NGX_EXT)
+        if (shm_zone[i].restore != 0
+            && shm_zone[i].shm.addr != NULL
+            && ngx_shm_alloc(&shm_zone[i].shm) != NGX_OK)
+        {
+            ngx_log_error(NGX_LOG_WARN, cycle->log, 0,
+                          "unable to restore shared memory zone \"%V\" at "
+                          "fixed address, retrying with an empty zone",
+                          &shm_zone[i].shm.name);
+
+            shm_zone[i].restore = 0;
+            shm_zone[i].shm.addr = NULL;
+
+            if (ngx_shm_zone_file_rename_old(shm_zone[i].state) != NGX_OK) {
+                ngx_log_error(NGX_LOG_WARN, cycle->log, ngx_errno,
+                              ngx_rename_file_n " \"%V\" to \"%V\" failed",
+                              &shm_zone[i].state->file.name,
+                              &shm_zone[i].state->old);
+                goto failed;
+            }
+        }
+#endif
+
+#if (NGX_EXT)
+        if (shm_zone[i].shm.addr == NULL
+            && ngx_shm_alloc(&shm_zone[i].shm) != NGX_OK)
+        {
+            goto failed;
+        }
+#else
         if (ngx_shm_alloc(&shm_zone[i].shm) != NGX_OK) {
             goto failed;
         }
+#endif
 
         if (ngx_init_zone_pool(cycle, &shm_zone[i]) != NGX_OK) {
             goto failed;
         }
 
 #if (NGX_EXT)
-        if (shm_zone[i].restore && shm_zone[i].state->import_zone) {
-            if (shm_zone[i].init(&shm_zone[i], NULL) != NGX_OK
-                || ngx_shm_zone_restore(&shm_zone[i]) != NGX_OK)
+        if (shm_zone[i].restore != 0) {
+            if (shm_zone[i].state->import_zone != NULL
+                && shm_zone[i].init(&shm_zone[i], NULL) != NGX_OK)
             {
-                goto failed;
+                if (ngx_shm_zone_restore_empty(cycle, &shm_zone[i])
+                    != NGX_OK)
+                {
+                    goto failed;
+                }
+
+                goto shm_zone_found;
+            }
+
+            if (ngx_shm_zone_restore(&shm_zone[i]) != NGX_OK) {
+                if (ngx_shm_zone_restore_empty(cycle, &shm_zone[i])
+                    != NGX_OK)
+                {
+                    goto failed;
+                }
+
+                goto shm_zone_found;
             }
 
             goto shm_zone_found;
-        }
-
-        if (shm_zone[i].restore
-            && ngx_shm_zone_restore(&shm_zone[i]) != NGX_OK)
-        {
-            goto failed;
         }
 #endif
 
@@ -936,6 +982,12 @@ failed:
             shm_zone = part->elts;
             i = 0;
         }
+
+#if (NGX_EXT)
+        if (shm_zone[i].state != NULL) {
+            ngx_shm_zone_file_release(shm_zone[i].state);
+        }
+#endif
 
         if (shm_zone[i].shm.addr == NULL) {
             continue;
@@ -1547,15 +1599,11 @@ ngx_shutdown_timer_handler(ngx_event_t *ev)
 ngx_shm_zone_t *
 ngx_shared_memory_add_ext(ngx_conf_t *cf, ngx_shm_zone_params_t *zp)
 {
-    u_char                   *addr;
-    ngx_int_t                 rc;
-    ngx_str_t                *sign;
-    ngx_file_t               *file, *lock;
-    ngx_shm_zone_t           *shm_zone;
-    ngx_shm_zone_state_t     *zstate;
-    ngx_slab_state_header_t   hdr;
+    ngx_str_t             *sign;
+    ngx_file_t            *file, *lock;
+    ngx_shm_zone_t        *shm_zone;
+    ngx_shm_zone_state_t  *zstate;
 
-    addr = NULL;
     zstate = NULL;
     sign = NULL;
 
@@ -1642,57 +1690,10 @@ ngx_shared_memory_add_ext(ngx_conf_t *cf, ngx_shm_zone_params_t *zp)
         return NULL;
     }
 
-    /*
-     * check the state file and obtain mmap address
-     * file is RW to be able to hold lock
-     */
-
-    rc = ngx_shm_zone_file_acquire(zstate, 0);
-    if (rc == NGX_ERROR) {
-        return NULL;
-    }
-
-    if (rc == NGX_OK) {
-        ngx_memzero(&hdr, sizeof(ngx_slab_state_header_t));
-        hdr.signature = zp->signature;
-
-        rc = ngx_slab_read_header(&hdr, file);
-
-        ngx_shm_zone_file_release(zstate, rc != NGX_OK);
-
-        if (rc != NGX_OK) {
-            ngx_conf_log_error(NGX_LOG_WARN, cf, 0,
-                               "the zone state file \"%V\" was discarded "
-                               "due to incompatible content. It is renamed "
-                               "to \"%V\".old and need to be handled manually",
-                               &file->name, &file->name);
-
-            goto done;
-        }
-
-        addr = hdr.addr;
-
-        if (hdr.size != (size_t) zp->size) {
-            ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
-                               "on-disk size of restorable memory zone \"%V\" "
-                               "is %ui bytes and does not match specified "
-                               "%ui bytes in the configuration file",
-                               &zp->name, zp->size, hdr.size);
-            return NULL;
-        }
-
-    } /* else: zone file does not exists, lock is not held */
-
 done:
 
     shm_zone->state = zstate;
     shm_zone->signature = sign;
-
-    if (!ngx_test_config) {
-        shm_zone->shm.addr = addr;
-        /* additional step needed: read shm pages from file */
-        shm_zone->restore = addr ? 1 : 0;
-    }
 
     return shm_zone;
 }
@@ -1723,6 +1724,80 @@ ngx_fn_extend(ngx_pool_t *pool, ngx_str_t *fn, ngx_str_t *base,
 
 
 static ngx_int_t
+ngx_shm_zone_file_rename_old(ngx_shm_zone_state_t *zstate)
+{
+    ngx_file_t  *file;
+
+    file = &zstate->file;
+
+    if (file->fd != NGX_INVALID_FILE) {
+        if (ngx_close_file(file->fd) == NGX_FILE_ERROR) {
+            ngx_log_error(NGX_LOG_ERR, file->log, ngx_errno,
+                          ngx_close_file_n " \"%V\" failed", &file->name);
+        }
+
+        file->fd = NGX_INVALID_FILE;
+    }
+
+    if (ngx_rename_file(file->name.data, zstate->old.data) == NGX_FILE_ERROR
+        && ngx_errno != NGX_ENOENT)
+    {
+        return NGX_ERROR;
+    }
+
+    return NGX_OK;
+}
+
+
+static ngx_int_t
+ngx_shm_zone_open(ngx_shm_zone_t *zone)
+{
+    ngx_int_t                 rc;
+    ngx_file_t               *file;
+    ngx_slab_state_header_t   hdr;
+
+    rc = ngx_shm_zone_file_acquire(zone->state, 0);
+    if (rc != NGX_OK) {
+        return (rc == NGX_DECLINED) ? NGX_OK : NGX_ERROR;
+    }
+
+    /* Keep the same file and lock until cycle commit or rollback. */
+
+    file = &zone->state->file;
+    ngx_memzero(&hdr, sizeof(ngx_slab_state_header_t));
+    hdr.signature = *zone->signature;
+
+    if (ngx_slab_read_header(&hdr, file) != NGX_OK) {
+        ngx_log_error(NGX_LOG_WARN, file->log, 0,
+                      "the zone state file \"%V\" is incompatible and will be "
+                      "renamed to \"%V\"", &file->name, &zone->state->old);
+        zone->restore = 0;
+        zone->shm.addr = NULL;
+        return NGX_OK;
+    }
+
+    if (hdr.size != zone->shm.size) {
+        ngx_log_error(NGX_LOG_WARN, file->log, 0,
+                      "zone state file \"%V\" has size %uz, expected %uz "
+                      "and will be renamed to \"%V\"",
+                      &file->name, hdr.size, zone->shm.size,
+                      &zone->state->old);
+        zone->restore = 0;
+        zone->shm.addr = NULL;
+        return NGX_OK;
+    }
+
+    if (zone->state->import_zone == NULL) {
+        zone->shm.addr = hdr.addr;
+    }
+
+    zone->restore = 1;
+
+    return NGX_OK;
+}
+
+
+static ngx_int_t
 ngx_shm_zone_restore(ngx_shm_zone_t *zone)
 {
     ngx_int_t                 rc;
@@ -1735,10 +1810,6 @@ ngx_shm_zone_restore(ngx_shm_zone_t *zone)
                    "restoring zone state from \"%V\" at %p",
                    &file->name, zone->shm.addr);
 
-    if (ngx_shm_zone_file_acquire(zone->state, 0) != NGX_OK) {
-        return NGX_ERROR;
-    }
-
     ngx_memzero(&hdr, sizeof(ngx_slab_state_header_t));
 
     hdr.addr = zone->shm.addr;
@@ -1747,10 +1818,9 @@ ngx_shm_zone_restore(ngx_shm_zone_t *zone)
 #if (NGX_HAVE_PERSISTENT_SHM)
     if (zone->state->import_zone) {
         rc = ngx_shm_zone_import(zone, file, &hdr);
-        ngx_shm_zone_file_release(zone->state, 0);
 
         if (rc != NGX_OK) {
-            ngx_log_error(NGX_LOG_CRIT, file->log, 0,
+            ngx_log_error(NGX_LOG_WARN, file->log, 0,
                           "failed to import zone \"%V\" from \"%V\"",
                           &zone->shm.name, &file->name);
         }
@@ -1761,17 +1831,54 @@ ngx_shm_zone_restore(ngx_shm_zone_t *zone)
 
     rc = ngx_slab_restore_pool(&hdr, file);
 
-    /* A failed restore must not publish a partially restored zone. */
-    ngx_shm_zone_file_release(zone->state, 0);
-
     if (rc != NGX_OK) {
-        ngx_log_error(NGX_LOG_CRIT, file->log, 0,
+        ngx_log_error(NGX_LOG_WARN, file->log, 0,
                       "failed to restore zone from \"%V\"", &file->name);
         return rc;
     }
 
     /* The module restores its own pointers from the existing shared memory. */
     zone->shm.exists = 1;
+
+    return NGX_OK;
+}
+
+
+static ngx_int_t
+ngx_shm_zone_restore_empty(ngx_cycle_t *cycle, ngx_shm_zone_t *zone)
+{
+    ngx_slab_pool_t  *pool;
+
+    ngx_log_error(NGX_LOG_WARN, cycle->log, 0,
+                  "unable to restore shared memory zone \"%V\", "
+                  "starting with an empty zone", &zone->shm.name);
+
+    zone->restore = 0;
+    zone->shm.exists = 0;
+
+    if (zone->state == NULL) {
+        return NGX_ERROR;
+    }
+
+    if (zone->shm.addr == NULL) {
+        return NGX_ERROR;
+    }
+
+    if (ngx_shm_zone_file_rename_old(zone->state) != NGX_OK) {
+        ngx_log_error(NGX_LOG_WARN, cycle->log, ngx_errno,
+                      ngx_rename_file_n " \"%V\" to \"%V\" failed",
+                      &zone->state->file.name, &zone->state->old);
+        return NGX_ERROR;
+    }
+
+    pool = (ngx_slab_pool_t *) zone->shm.addr;
+    pool->data = NULL;
+
+    ngx_slab_init(pool);
+
+    if (zone->init(zone, NULL) != NGX_OK) {
+        return NGX_ERROR;
+    }
 
     return NGX_OK;
 }
@@ -1784,28 +1891,18 @@ ngx_shm_zone_import(ngx_shm_zone_t *zone, ngx_file_t *file,
     ngx_slab_state_header_t *hdr)
 {
     u_char               *mapping;
-    size_t                len;
+    size_t                len, start;
     ngx_int_t             rc;
-    ngx_file_info_t       fi;
-    ngx_slab_pool_t       pool;
+    ngx_slab_pool_t       saved, *pool;
     ngx_slab_snapshot_t   snap;
 
-    if (ngx_slab_read_header(hdr, file) != NGX_OK
-        || hdr->size != zone->shm.size
-        || ngx_fd_info(file->fd, &fi) == NGX_FILE_ERROR)
-    {
+    pool = (ngx_slab_pool_t *) zone->shm.addr;
+
+    if (ngx_slab_read_pool(hdr, file, pool, &saved) != NGX_OK) {
         return NGX_ERROR;
     }
 
-    if (hdr->offset < 0
-        || ngx_file_size(&fi) <= hdr->offset
-        || (uint64_t) ngx_file_size(&fi) > NGX_MAX_SIZE_T_VALUE
-        || (uint64_t) (ngx_file_size(&fi) - hdr->offset) > hdr->size)
-    {
-        return NGX_ERROR;
-    }
-
-    len = (size_t) ngx_file_size(&fi);
+    len = (size_t) ngx_file_size(&file->info);
     mapping = mmap(NULL, len, PROT_READ, MAP_PRIVATE, file->fd, 0);
     if (mapping == MAP_FAILED) {
         ngx_log_error(NGX_LOG_CRIT, file->log, ngx_errno,
@@ -1813,19 +1910,13 @@ ngx_shm_zone_import(ngx_shm_zone_t *zone, ngx_file_t *file,
         return NGX_ERROR;
     }
 
-    rc = NGX_ERROR;
+    start = pool->start - (u_char *) pool;
 
-    snap.base = (uintptr_t) hdr->addr;
-    snap.image.data = mapping + hdr->offset;
-    snap.image.len = len - (size_t) hdr->offset;
+    snap.base = (uintptr_t) hdr->addr + start;
+    snap.image.data = mapping + hdr->offset + start;
+    snap.image.len = len - (size_t) hdr->offset - start;
 
-    if (snap.image.len >= sizeof(ngx_slab_pool_t)) {
-        ngx_memcpy(&pool, snap.image.data, sizeof(ngx_slab_pool_t));
-
-        if (pool.addr == hdr->addr) {
-            rc = zone->state->import_zone(zone, &snap, (uintptr_t) pool.data);
-        }
-    }
+    rc = zone->state->import_zone(zone, &snap, (uintptr_t) saved.data);
 
     if (munmap(mapping, len) == -1) {
         ngx_log_error(NGX_LOG_ALERT, file->log, ngx_errno,
@@ -1849,16 +1940,54 @@ ngx_consume_zones(ngx_cycle_t *cycle)
         zones = part->elts;
 
         for (i = 0; i < part->nelts; i++) {
-            if (!zones[i].restore || zones[i].state == NULL) {
+            if (zones[i].state == NULL) {
                 continue;
             }
 
-            if (ngx_delete_file(zones[i].state->file.name.data)
-                == NGX_FILE_ERROR)
+            if (zones[i].restore != 0) {
+                if (ngx_delete_file(zones[i].state->file.name.data)
+                    == NGX_FILE_ERROR
+                    && ngx_errno != NGX_ENOENT)
+                {
+                    ngx_log_error(NGX_LOG_CRIT, cycle->log, ngx_errno,
+                                  ngx_delete_file_n " \"%V\" failed",
+                                  &zones[i].state->file.name);
+                    ngx_shm_zone_file_release(zones[i].state);
+                    return NGX_ERROR;
+                }
+
+            } else {
+                if (ngx_shm_zone_file_rename_old(zones[i].state)
+                    != NGX_OK)
+                {
+                    ngx_log_error(NGX_LOG_WARN, cycle->log, ngx_errno,
+                                  ngx_rename_file_n " \"%V\" to \"%V\" failed",
+                                  &zones[i].state->file.name,
+                                  &zones[i].state->old);
+
+                    ngx_shm_zone_file_release(zones[i].state);
+
+                    if (ngx_delete_file(zones[i].state->file.name.data)
+                        == NGX_FILE_ERROR
+                        && ngx_errno != NGX_ENOENT)
+                    {
+                        ngx_log_error(NGX_LOG_CRIT, cycle->log, ngx_errno,
+                                      ngx_delete_file_n " \"%V\" failed",
+                                      &zones[i].state->file.name);
+                        ngx_shm_zone_file_release(zones[i].state);
+                        return NGX_ERROR;
+                    }
+                }
+            }
+
+            ngx_shm_zone_file_release(zones[i].state);
+
+            if (ngx_delete_file(zones[i].state->old.data) == NGX_FILE_ERROR
+                && ngx_errno != NGX_ENOENT)
             {
                 ngx_log_error(NGX_LOG_CRIT, cycle->log, ngx_errno,
                               ngx_delete_file_n " \"%V\" failed",
-                              &zones[i].state->file.name);
+                              &zones[i].state->old);
                 return NGX_ERROR;
             }
         }
@@ -1871,12 +2000,16 @@ ngx_consume_zones(ngx_cycle_t *cycle)
 void
 ngx_save_zones(ngx_cycle_t *cycle)
 {
-    ngx_file_t                tmpfile, *file;
     ngx_int_t                 rc;
+    ngx_file_t                tmpfile, *file;
     ngx_uint_t                i;
     ngx_shm_zone_t           *shm_zone, *zone;
     ngx_list_part_t          *part;
     ngx_slab_state_header_t   hdr;
+
+    if (ngx_test_config || ngx_new_binary > 0) {
+        return;
+    }
 
     ngx_log_debug0(NGX_LOG_DEBUG_CORE, cycle->log, 0, "ngx_save_zones()");
 
@@ -1912,6 +2045,28 @@ ngx_save_zones(ngx_cycle_t *cycle)
 
         if (ngx_shm_zone_file_acquire(zone->state, 1) == NGX_OK) {
 
+            /*
+             * A failed exec may leave our pre-upgrade snapshot in place.
+             * Reaping a new master clears ngx_new_binary, but its snapshot
+             * must still take precedence over the old master's state.
+             */
+
+            if (file->fd != NGX_INVALID_FILE) {
+                ngx_memzero(&hdr, sizeof(ngx_slab_state_header_t));
+                hdr.signature = *zone->signature;
+
+                if (ngx_slab_read_header(&hdr, file) != NGX_OK
+                    || hdr.writer != (uint64_t) ngx_pid
+                    || hdr.addr != zone->shm.addr
+                    || hdr.size != zone->shm.size)
+                {
+                    ngx_log_error(NGX_LOG_WARN, cycle->log, 0,
+                                  "preserving zone state file \"%V\"",
+                                  &file->name);
+                    goto next;
+                }
+            }
+
             tmpfile.fd = ngx_open_file(tmpfile.name.data, NGX_FILE_WRONLY,
                                        NGX_FILE_TRUNCATE,
                                        NGX_FILE_DEFAULT_ACCESS);
@@ -1943,6 +2098,7 @@ ngx_save_zones(ngx_cycle_t *cycle)
                 ngx_log_error(NGX_LOG_ERR, cycle->log, ngx_errno,
                               ngx_close_file_n " \"%s\" failed",
                               tmpfile.name.data);
+                rc = NGX_ERROR;
             }
 
             if (rc != NGX_OK) {
@@ -1970,7 +2126,7 @@ ngx_save_zones(ngx_cycle_t *cycle)
             }
 
     next:
-            ngx_shm_zone_file_release(zone->state, 0);
+            ngx_shm_zone_file_release(zone->state);
         }
     }
 
@@ -1981,6 +2137,7 @@ ngx_save_zones(ngx_cycle_t *cycle)
 static ngx_int_t
 ngx_shm_zone_file_acquire(ngx_shm_zone_state_t *zstate, ngx_uint_t wr)
 {
+#if (NGX_HAVE_PERSISTENT_SHM)
     ngx_err_t    err;
     ngx_file_t  *file, *lock;
 
@@ -1988,21 +2145,23 @@ ngx_shm_zone_file_acquire(ngx_shm_zone_state_t *zstate, ngx_uint_t wr)
     lock = &zstate->lock;
 
     if (lock->fd != NGX_INVALID_FILE) {
-        ngx_log_error(NGX_LOG_WARN, lock->log, 0,
-                      "attempt to acquire lock \"%V\" that is already held",
-                      &lock->name);
-        return NGX_OK;
+        return NGX_ERROR;
     }
 
-    lock->fd = ngx_open_file(lock->name.data, (O_CREAT|O_EXCL),
-                             NGX_FILE_OPEN, NGX_FILE_DEFAULT_ACCESS);
+    lock->fd = ngx_open_file(lock->name.data, NGX_FILE_RDWR,
+                             NGX_FILE_CREATE_OR_OPEN, NGX_FILE_DEFAULT_ACCESS);
 
     if (lock->fd == NGX_INVALID_FILE) {
-        /* TODO: perform some retries ? */
+        ngx_log_error(NGX_LOG_ERR, lock->log, ngx_errno,
+                      ngx_open_file_n " \"%V\" failed", &lock->name);
+        return NGX_ERROR;
+    }
 
-        ngx_log_error(NGX_LOG_ERR, lock->log, 0,
-                      ngx_open_file_n" \"%V\" failed, cannot lock zone",
-                      &lock->name);
+    err = ngx_trylock_fd(lock->fd);
+    if (err) {
+        ngx_log_error(NGX_LOG_ERR, lock->log, err,
+                      ngx_trylock_fd_n " \"%V\" failed", &lock->name);
+        ngx_shm_zone_file_release(zstate);
         return NGX_ERROR;
     }
 
@@ -2011,10 +2170,8 @@ ngx_shm_zone_file_acquire(ngx_shm_zone_state_t *zstate, ngx_uint_t wr)
     ngx_log_debug2(NGX_LOG_DEBUG_CORE, lock->log, 0,
                    "acquired lock on \"%V\" write:%d", &lock->name, wr);
 
-    if (wr) {
-        /* got lock, write will happen to temp file */
-        return NGX_OK;
-    }
+    file->offset = 0;
+    file->sys_offset = 0;
 
     file->fd = ngx_open_file(file->name.data, NGX_FILE_RDONLY,
                              NGX_FILE_OPEN, NGX_FILE_DEFAULT_ACCESS);
@@ -2023,6 +2180,9 @@ ngx_shm_zone_file_acquire(ngx_shm_zone_state_t *zstate, ngx_uint_t wr)
         err = ngx_errno;
 
         if (err == NGX_ENOENT) {
+            if (wr) {
+                return NGX_OK;
+            }
 
             ngx_log_debug1(NGX_LOG_DEBUG_CORE, lock->log, 0,
                            "zone state file \"%V\" does not exist, "
@@ -2030,25 +2190,28 @@ ngx_shm_zone_file_acquire(ngx_shm_zone_state_t *zstate, ngx_uint_t wr)
                            &file->name);
 
             /* no state file, release lock */
-            ngx_shm_zone_file_release(zstate, 0);
+            ngx_shm_zone_file_release(zstate);
             return NGX_DECLINED;
         }
 
         ngx_log_error(NGX_LOG_ERR, file->log, err,
                       ngx_open_file_n" \"%V\" failed", &file->name);
 
-        ngx_shm_zone_file_release(zstate, 0);
+        ngx_shm_zone_file_release(zstate);
         return NGX_ERROR;
     }
 
     /* got lock, file is open */
 
     return NGX_OK;
+#else
+    return NGX_ERROR;
+#endif
 }
 
 
 static void
-ngx_shm_zone_file_release(ngx_shm_zone_state_t *zstate, ngx_uint_t discard)
+ngx_shm_zone_file_release(ngx_shm_zone_state_t *zstate)
 {
     ngx_file_t  *file, *lock;
 
@@ -2062,32 +2225,13 @@ ngx_shm_zone_file_release(ngx_shm_zone_state_t *zstate, ngx_uint_t discard)
         }
 
         file->fd = NGX_INVALID_FILE;
-
-        if (discard) {
-
-            /*
-             * the file is bad due to some reasons and we need to rename it
-             * so that user can decide what to do with data
-             */
-
-            if (ngx_rename_file(file->name.data, zstate->old.data)
-                == NGX_FILE_ERROR)
-            {
-                ngx_log_error(NGX_LOG_ERR, file->log, ngx_errno,
-                              ngx_rename_file_n " \"%V\" to \"%V\" failed",
-                              &file->name, &zstate->old);
-            }
-        }
     }
 
     if (lock->fd == NGX_INVALID_FILE) {
         return;
     }
 
-    if (ngx_delete_file(lock->name.data) == NGX_FILE_ERROR) {
-        ngx_log_error(NGX_LOG_CRIT, lock->log, ngx_errno,
-                      ngx_delete_file_n " \"%V\" failed", &lock->name);
-    }
+    /* Closing releases the record lock.  Keep a single inode for all users. */
 
     if (ngx_close_file(lock->fd) == NGX_FILE_ERROR) {
         ngx_log_error(NGX_LOG_ERR, lock->log, ngx_errno,

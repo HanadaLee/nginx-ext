@@ -17,20 +17,22 @@
 ngx_int_t
 ngx_shm_alloc(ngx_shm_t *shm)
 {
-    int    flags;
-    void  *addr;
+    int         flags;
+    void       *addr;
+    ngx_uint_t  level;
 
     addr = shm->addr;
+    shm->addr = NULL;
     flags = MAP_ANON|MAP_SHARED;
 
-    if (addr) {
+    if (addr != NULL) {
 #if (NGX_HAVE_MAP_FIXED_NOREPLACE)
         flags |= MAP_FIXED_NOREPLACE;
 #elif (NGX_HAVE_MAP_FIXED_EXCL)
         flags |= MAP_FIXED|MAP_EXCL;
 #else
-        ngx_log_error(NGX_LOG_ALERT, shm->log, 0,
-                      "Angie was built without support for  "
+        ngx_log_error(NGX_LOG_WARN, shm->log, 0,
+                      "nginx was built without support for "
                       "allocations at fixed address");
         return NGX_ERROR;
 #endif
@@ -40,15 +42,19 @@ ngx_shm_alloc(ngx_shm_t *shm)
                                 PROT_READ|PROT_WRITE, flags, -1, 0);
 
     if (shm->addr == MAP_FAILED) {
-        ngx_log_error(NGX_LOG_ALERT, shm->log, ngx_errno,
+        level = (addr != NULL) ? NGX_LOG_WARN : NGX_LOG_ALERT;
+        ngx_log_error(level, shm->log, ngx_errno,
                       "mmap(MAP_ANON|MAP_SHARED, %uz) failed", shm->size);
+        shm->addr = NULL;
         return NGX_ERROR;
     }
 
-    if (addr && shm->addr != addr) {
-        ngx_log_error(NGX_LOG_ALERT, shm->log, 0,
+    if (addr != NULL && shm->addr != addr) {
+        ngx_log_error(NGX_LOG_WARN, shm->log, 0,
                       "failed to restore zone at address %p, size %uz",
                       addr, shm->size);
+        ngx_shm_free(shm);
+        shm->addr = NULL;
         return NGX_ERROR;
     }
 
@@ -74,9 +80,27 @@ ngx_shm_free(ngx_shm_t *shm)
 ngx_int_t
 ngx_shm_alloc(ngx_shm_t *shm)
 {
-    int        flags;
-    void      *addr;
-    ngx_fd_t   fd;
+    int         flags;
+    void       *addr;
+    ngx_fd_t    fd;
+    ngx_uint_t  level;
+
+    addr = shm->addr;
+    shm->addr = NULL;
+    flags = MAP_SHARED;
+
+    if (addr != NULL) {
+#if (NGX_HAVE_MAP_FIXED_NOREPLACE)
+        flags |= MAP_FIXED_NOREPLACE;
+#elif (NGX_HAVE_MAP_FIXED_EXCL)
+        flags |= MAP_FIXED|MAP_EXCL;
+#else
+        ngx_log_error(NGX_LOG_WARN, shm->log, 0,
+                      "nginx was built without support for "
+                      "allocations at fixed address");
+        return NGX_ERROR;
+#endif
+    }
 
     fd = open("/dev/zero", O_RDWR);
 
@@ -86,43 +110,40 @@ ngx_shm_alloc(ngx_shm_t *shm)
         return NGX_ERROR;
     }
 
-    addr = shm->addr;
-    flags = MAP_ANON|MAP_SHARED;
-
-    if (addr) {
-#if (NGX_HAVE_MAP_FIXED_NOREPLACE)
-        flags |= MAP_FIXED_NOREPLACE;
-#elif (NGX_HAVE_MAP_FIXED_EXCL)
-        flags |= MAP_FIXED|MAP_EXCL;
-#else
-        ngx_log_error(NGX_LOG_ALERT, shm->log, 0,
-                      "Angie was built without support for  "
-                      "allocations at fixed address");
-        return NGX_ERROR;
-#endif
-    }
-
     shm->addr = (u_char *) mmap(addr, shm->size, PROT_READ|PROT_WRITE,
                                 flags, fd, 0);
 
     if (shm->addr == MAP_FAILED) {
-        ngx_log_error(NGX_LOG_ALERT, shm->log, ngx_errno,
+        level = (addr != NULL) ? NGX_LOG_WARN : NGX_LOG_ALERT;
+        ngx_log_error(level, shm->log, ngx_errno,
                       "mmap(/dev/zero, MAP_SHARED, %uz) failed", shm->size);
     }
 
     if (close(fd) == -1) {
         ngx_log_error(NGX_LOG_ALERT, shm->log, ngx_errno,
                       "close(\"/dev/zero\") failed");
-    }
-
-    if (addr && shm->addr != addr) {
-        ngx_log_error(NGX_LOG_ALERT, shm->log, 0,
-                      "failed to restore zone at address %p, size %uz",
-                      addr, shm->size);
+        if (shm->addr != MAP_FAILED) {
+            ngx_shm_free(shm);
+        }
+        shm->addr = NULL;
         return NGX_ERROR;
     }
 
-    return (shm->addr == MAP_FAILED) ? NGX_ERROR : NGX_OK;
+    if (shm->addr == MAP_FAILED) {
+        shm->addr = NULL;
+        return NGX_ERROR;
+    }
+
+    if (addr != NULL && shm->addr != addr) {
+        ngx_log_error(NGX_LOG_WARN, shm->log, 0,
+                      "failed to restore zone at address %p, size %uz",
+                      addr, shm->size);
+        ngx_shm_free(shm);
+        shm->addr = NULL;
+        return NGX_ERROR;
+    }
+
+    return NGX_OK;
 }
 
 
@@ -148,10 +169,12 @@ ngx_shm_free(ngx_shm_t *shm)
 ngx_int_t
 ngx_shm_alloc(ngx_shm_t *shm)
 {
-    int    id;
-    void  *addr;
+    int         id;
+    void       *addr;
+    ngx_uint_t  level;
 
     addr = shm->addr;
+    shm->addr = NULL;
 
     id = shmget(IPC_PRIVATE, shm->size, (SHM_R|SHM_W|IPC_CREAT));
 
@@ -166,22 +189,39 @@ ngx_shm_alloc(ngx_shm_t *shm)
     shm->addr = shmat(id, addr, 0);
 
     if (shm->addr == (void *) -1) {
-        ngx_log_error(NGX_LOG_ALERT, shm->log, ngx_errno, "shmat() failed");
+        level = (addr != NULL) ? NGX_LOG_WARN : NGX_LOG_ALERT;
+        ngx_log_error(level, shm->log, ngx_errno, "shmat() failed");
     }
 
-    if (addr && shm->addr != addr) {
-        ngx_log_error(NGX_LOG_ALERT, shm->log, 0,
-                      "failed to restore zone at address %p, size %uz",
-                      addr, shm->size);
+    while (shmctl(id, IPC_RMID, NULL) == -1) {
+        if (ngx_errno == NGX_EINTR) {
+            continue;
+        }
+
+        ngx_log_error(NGX_LOG_ALERT, shm->log, ngx_errno,
+                      "shmctl(%d, IPC_RMID) failed", id);
+        if (shm->addr != (void *) -1) {
+            ngx_shm_free(shm);
+        }
+        shm->addr = NULL;
         return NGX_ERROR;
     }
 
-    if (shmctl(id, IPC_RMID, NULL) == -1) {
-        ngx_log_error(NGX_LOG_ALERT, shm->log, ngx_errno,
-                      "shmctl(IPC_RMID) failed");
+    if (shm->addr == (void *) -1) {
+        shm->addr = NULL;
+        return NGX_ERROR;
     }
 
-    return (shm->addr == (void *) -1) ? NGX_ERROR : NGX_OK;
+    if (addr != NULL && shm->addr != addr) {
+        ngx_log_error(NGX_LOG_WARN, shm->log, 0,
+                      "failed to restore zone at address %p, size %uz",
+                      addr, shm->size);
+        ngx_shm_free(shm);
+        shm->addr = NULL;
+        return NGX_ERROR;
+    }
+
+    return NGX_OK;
 }
 
 
