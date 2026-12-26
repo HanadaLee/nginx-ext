@@ -312,7 +312,9 @@ parse:
     case NGX_HTTP_RANGE_NOT_SATISFIABLE:
 
 #if (NGX_EXT)
-        if (clcf->ignore_invalid_range == 1) {
+        if (clcf->ignore_invalid_range == 1
+            && r->headers_out.content_offset == 0)
+        {
             goto next_filter;
         }
 

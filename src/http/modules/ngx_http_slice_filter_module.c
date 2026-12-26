@@ -1095,7 +1095,7 @@ ngx_http_slice_range_variable(ngx_http_request_t *r,
     ctx = ngx_http_get_module_ctx(r, ngx_http_slice_filter_module);
 
 #if (NGX_EXT)
-    if (ctx && ctx->done) {
+    if (ctx != NULL && ctx->done) {
         v->not_found = 1;
         return NGX_OK;
     }
@@ -1208,6 +1208,10 @@ ngx_http_slice_get_start(ngx_http_request_t *r)
     off_t             start, cutoff, cutlim;
     u_char           *p;
     ngx_table_elt_t  *h;
+#if (NGX_EXT)
+    off_t             end;
+    ngx_http_core_loc_conf_t  *clcf;
+#endif
 
     if (r->headers_in.if_range) {
         return 0;
@@ -1221,6 +1225,14 @@ ngx_http_slice_get_start(ngx_http_request_t *r)
     {
         return 0;
     }
+
+#if (NGX_EXT)
+    clcf = ngx_http_get_module_loc_conf(r, ngx_http_core_module);
+
+    if (clcf->max_ranges == 0) {
+        return 0;
+    }
+#endif
 
     p = h->value.data + 6;
 
@@ -1246,6 +1258,40 @@ ngx_http_slice_get_start(ngx_http_request_t *r)
 
         start = start * 10 + (*p++ - '0');
     }
+
+#if (NGX_EXT)
+    if (clcf->ignore_invalid_range) {
+        while (*p == ' ') { p++; }
+
+        if (*p++ != '-') {
+            return 0;
+        }
+
+        while (*p == ' ') { p++; }
+
+        if (*p != '\0') {
+            if (*p < '0' || *p > '9') {
+                return 0;
+            }
+
+            end = 0;
+
+            while (*p >= '0' && *p <= '9') {
+                if (end >= cutoff && (end > cutoff || *p - '0' > cutlim)) {
+                    return 0;
+                }
+
+                end = end * 10 + (*p++ - '0');
+            }
+
+            while (*p == ' ') { p++; }
+
+            if (*p != '\0' || end < start) {
+                return 0;
+            }
+        }
+    }
+#endif
 
     return start;
 }
