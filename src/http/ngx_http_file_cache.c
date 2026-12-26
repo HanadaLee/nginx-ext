@@ -858,8 +858,19 @@ ngx_http_file_cache_lock_expired_valid(ngx_http_request_t *r)
     ngx_shmtx_lock(&c->file_cache->shpool->mutex);
 
     fcn = ngx_http_file_cache_lookup(c->file_cache, c->key);
-    valid = fcn && fcn->lock_expired
-            && fcn->lock_generation == c->lock_generation;
+
+    /* Finalization checks the committed file after releasing the lease. */
+
+    valid = fcn != NULL && fcn->lock_generation == c->lock_generation;
+
+    if (valid) {
+        if (c->lock_expired_committed) {
+            valid = !fcn->updating && fcn->uniq == c->uniq;
+
+        } else {
+            valid = fcn->lock_expired && fcn->updating;
+        }
+    }
 
     ngx_shmtx_unlock(&c->file_cache->shpool->mutex);
 
@@ -975,9 +986,14 @@ ngx_http_file_cache_lock_expired(ngx_http_request_t *r)
 
     timer = c->node->lock_time - now;
 
-    if (!c->node->updating
-        || ((ngx_msec_int_t) timer <= 0
-            && !ngx_http_file_cache_commit_busy(c)))
+    if (c->node->updating && !c->node->lock_expired) {
+
+        /* An ordinary refresh has no lease deadline. */
+
+        timer = 0;
+
+    } else if ((!c->node->updating || (ngx_msec_int_t) timer <= 0)
+               && !ngx_http_file_cache_commit_busy(c))
     {
         timer = 1;
     }
@@ -1192,9 +1208,11 @@ ngx_http_file_cache_lock_wait(ngx_http_request_t *r, ngx_http_cache_t *c)
     }
 
 #if (NGX_EXT)
-    if (ngx_http_file_cache_commit_busy(c)) {
+    if ((c->lock_expired_wait && c->node->updating && !c->node->lock_expired)
+        || ngx_http_file_cache_commit_busy(c))
+    {
         wait = 1;
-        timer = c->lock_poll_interval;
+        timer = 0;
     }
 #endif
 
@@ -2181,6 +2199,7 @@ ngx_http_file_cache_update_variant(ngx_http_request_t *r, ngx_http_cache_t *c)
                     && c->lock_generation == c->node->lock_generation;
 
     if (!c->node->lock_expired || expired_owner) {
+        c->node->lock_expired = 0;
         c->node->updating = 0;
     }
 
@@ -2364,11 +2383,24 @@ ngx_http_file_cache_update(ngx_http_request_t *r, ngx_temp_file_t *tf)
     if (rc == NGX_OK) {
         c->node->exists = 1;
 #if (NGX_EXT)
-        c->lock_expired_committed = c->lock_expired_owner;
+        if (c->lock_expired_owner) {
+            c->lock_expired_committed = 1;
+            c->uniq = uniq;
+        }
 #endif
     }
 
+#if (NGX_EXT)
+    if (!c->node->lock_expired
+        || (c->lock_expired_owner
+            && c->lock_generation == c->node->lock_generation))
+    {
+        c->node->lock_expired = 0;
+        c->node->updating = 0;
+    }
+#else
     c->node->updating = 0;
+#endif
 
     ngx_shmtx_unlock(&cache->shpool->mutex);
 
@@ -2537,6 +2569,18 @@ ngx_http_file_cache_update_header(ngx_http_request_t *r)
     {
         c->lock_expired_committed = c->lock_expired_owner;
 
+        if (c->lock_expired_committed != 0) {
+            ngx_shmtx_lock(&c->file_cache->shpool->mutex);
+
+            if (c->node != NULL && c->node->exists != 0
+                && c->node->uniq == 0 && c->uniq != 0)
+            {
+                c->node->uniq = c->uniq;
+            }
+
+            ngx_shmtx_unlock(&c->file_cache->shpool->mutex);
+        }
+
     } else if (c->lock_expired_owner) {
 
         /* a purge during this write must not leave a refreshed old header */
@@ -2655,26 +2699,25 @@ ngx_http_file_cache_free(ngx_http_cache_t *c, ngx_temp_file_t *tf)
     fcn->count--;
 
 #if (NGX_EXT)
-    if (c->updating
-        && ((c->lock_expired_owner && fcn->lock_expired
-             && c->lock_generation == fcn->lock_generation)
-            || (!c->lock_expired_owner && !fcn->lock_expired
-                && c->lock_time == fcn->lock_time)))
-    {
-#else
-    if (c->updating && fcn->lock_time == c->lock_time) {
-#endif
-        fcn->updating = 0;
-    }
-
-#if (NGX_EXT)
     if (c->lock_expired_owner
         && (!fcn->lock_expired
             || fcn->lock_generation != c->lock_generation))
     {
         c->error = 0;
     }
+
+    if (c->updating
+        && ((c->lock_expired_owner && fcn->lock_expired
+             && c->lock_generation == fcn->lock_generation)
+            || (!c->lock_expired_owner && !fcn->lock_expired
+                && c->lock_time == fcn->lock_time)))
+    {
+        fcn->lock_expired = 0;
+#else
+    if (c->updating && fcn->lock_time == c->lock_time) {
 #endif
+        fcn->updating = 0;
+    }
 
     if (c->error) {
         fcn->error = c->error;
