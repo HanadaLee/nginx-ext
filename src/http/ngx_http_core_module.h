@@ -317,7 +317,11 @@ typedef struct {
 typedef struct {
     ngx_http_listen_opt_t      opt;
 
+#if (NGX_EXT && NGX_HTTP_SSL)
+    unsigned                   protocols:4;
+#else
     unsigned                   protocols:3;
+#endif
     unsigned                   protocols_set:1;
     unsigned                   protocols_changed:1;
 

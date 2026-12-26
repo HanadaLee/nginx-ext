@@ -1404,6 +1404,8 @@ ngx_http_add_addresses(ngx_conf_t *cf, ngx_http_core_srv_conf_t *cscf,
 #if (NGX_EXT)
         https_allow_http = lsopt->https_allow_http
                            || addr[i].opt.https_allow_http;
+        protocols |= lsopt->https_allow_http << 3;
+        protocols_prev |= addr[i].opt.https_allow_http << 3;
 #endif
 #endif
 #if (NGX_HTTP_V2)
