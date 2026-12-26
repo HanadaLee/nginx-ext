@@ -272,6 +272,8 @@ static time_t ngx_resolver_valid(ngx_resolver_t *r, time_t ttl);
 static ngx_uint_t ngx_resolver_select_peer(ngx_resolver_t *r,
     ngx_resolver_node_t *rn, ngx_uint_t first);
 static ngx_uint_t ngx_resolver_all_failed(ngx_resolver_t *r);
+static ngx_inline u_char *ngx_resolver_query_buffer(ngx_resolver_node_t *rn,
+    ngx_uint_t aaaa);
 static ngx_int_t ngx_resolver_next(ngx_resolver_t *r, ngx_resolver_node_t *rn,
     ngx_uint_t condition, ngx_int_t code);
 static ngx_int_t ngx_resolver_prepare_query(ngx_resolver_t *r,
@@ -873,6 +875,11 @@ ngx_resolve_name(ngx_resolver_ctx_t *ctx)
     /* NGX_ERROR */
 
     if (ctx->event) {
+#if (NGX_EXT)
+        if (ctx->event->timer_set) {
+            ngx_del_timer(ctx->event);
+        }
+#endif
         ngx_resolver_free(r, ctx->event);
     }
 
@@ -5922,6 +5929,23 @@ ngx_resolver_start_query(ngx_resolver_t *r, ngx_resolver_node_t *rn)
 }
 
 
+static ngx_inline u_char *
+ngx_resolver_query_buffer(ngx_resolver_node_t *rn, ngx_uint_t aaaa)
+{
+#if (NGX_HAVE_INET6)
+    if (aaaa) {
+        return rn->query6;
+    }
+
+    /* With ipv4=off, rn->query is the allocation base for AAAA only. */
+
+    return (rn->query == rn->query6) ? NULL : rn->query;
+#else
+    return aaaa ? NULL : rn->query;
+#endif
+}
+
+
 static ngx_int_t
 ngx_resolver_next(ngx_resolver_t *r, ngx_resolver_node_t *rn,
     ngx_uint_t condition, ngx_int_t code)
@@ -6025,13 +6049,14 @@ ngx_resolver_next(ngx_resolver_t *r, ngx_resolver_node_t *rn,
             ngx_resolver_free(r, rn->u.addrs);
         }
 
-        rn->naddrs = rn->query ? (u_short) -1 : 0;
+        rn->naddrs = ngx_resolver_query_buffer(rn, 0) != NULL
+                     ? (u_short) -1 : 0;
 #if (NGX_HAVE_INET6)
         if (rn->naddrs6 > 1 && rn->naddrs6 != (u_short) -1) {
             ngx_resolver_free(r, rn->u6.addrs6);
         }
 
-        rn->naddrs6 = rn->query6 ? (u_short) -1 : 0;
+        rn->naddrs6 = rn->query6 != NULL ? (u_short) -1 : 0;
 #endif
         rn->code = 0;
     }
@@ -6327,16 +6352,7 @@ ngx_resolver_register_queries(ngx_resolver_t *r, ngx_resolver_node_t *rn)
     rn->state->received = 0;
 
     for (i = 0; i < 2; i++) {
-        query = rn->query;
-
-        if (i) {
-#if (NGX_HAVE_INET6)
-            query = rn->query6;
-#else
-            break;
-#endif
-        }
-
+        query = ngx_resolver_query_buffer(rn, i);
         if (query == NULL) {
             continue;
         }
@@ -6663,12 +6679,7 @@ ngx_resolver_process_ext_response(ngx_resolver_connection_t *rec,
         }
     }
 
-    query = rn->query;
-#if (NGX_HAVE_INET6)
-    if (pending->qtype == NGX_RESOLVE_AAAA) {
-        query = rn->query6;
-    }
-#endif
+    query = ngx_resolver_query_buffer(rn, pending->qtype == NGX_RESOLVE_AAAA);
 
     if (n < rn->qlen || query == NULL) {
         return NGX_DECLINED;
@@ -7384,7 +7395,7 @@ ngx_resolver_cache_timeout(ngx_resolver_ctx_t *ctx)
     r = ctx->resolver;
     rn = ctx->node;
 
-    if (rn && rn->waiting == ctx && ctx->next == NULL
+    if (rn != NULL && rn->waiting == ctx && ctx->next == NULL
         && (rn->state == NULL
             || (!rn->state->pending && !rn->state->event.posted)))
     {
@@ -7727,12 +7738,7 @@ ngx_resolver_lookup_reply(ngx_rbtree_t *tree, ngx_str_t *name, uint32_t hash,
             break;
         }
 
-        query = rn->query;
-#if (NGX_HAVE_INET6)
-        if (qtype == NGX_RESOLVE_AAAA) {
-            query = rn->query6;
-        }
-#endif
+        query = ngx_resolver_query_buffer(rn, qtype == NGX_RESOLVE_AAAA);
 
         if (query && ident == (ngx_uint_t) ((query[0] << 8) + query[1])) {
             return rn;
