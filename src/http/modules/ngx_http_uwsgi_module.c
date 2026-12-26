@@ -805,7 +805,7 @@ static ngx_command_t ngx_http_uwsgi_commands[] = {
       NULL },
 
 #if (NGX_EXT)
-    { ngx_string("fastcgi_param_inherit"),
+    { ngx_string("uwsgi_param_inherit"),
       NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_FLAG,
       ngx_conf_set_flag_slot,
       NGX_HTTP_LOC_CONF_OFFSET,
@@ -2233,16 +2233,16 @@ ngx_http_uwsgi_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
 
     size_t                        size;
     ngx_int_t                     rc;
+#if (NGX_EXT)
+    ngx_uint_t                    i, j, n;
+#endif
     ngx_hash_init_t               hash;
     ngx_http_core_loc_conf_t     *clcf;
 #if (NGX_EXT)
+    ngx_http_upstream_param_t    *src, *dst, *param;
 #if (NGX_EXPR)
     ngx_conf_expr_bitmask_ctx_t  *bm;
 #endif
-
-    ngx_uint_t                    i, j, found;
-    ngx_keyval_t                 *src, *dst, *h, *temp_params;
-    ngx_array_t                   params;
 #endif
 
 #if (NGX_HTTP_CACHE)
@@ -2985,53 +2985,35 @@ ngx_http_uwsgi_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
 
 #if (NGX_EXT)
 
-    } else if (conf->params_inherit
-               && conf->params_source
-               && prev->params_source
-               && prev->params_source != NGX_CONF_UNSET_PTR)
-    {
+    } else if (conf->params_inherit != 0 && prev->params_source != NULL) {
+        /* Only locally defined keys override the parent's parameters. */
 
-        if (ngx_array_init(&params, cf->temp_pool, 4, sizeof(ngx_keyval_t))
-            != NGX_OK)
-        {
-            return NGX_CONF_ERROR;
-        }
-
-        dst = conf->params_source->elts;
-        for (i = 0; i < conf->params_source->nelts; i++) {
-            h = ngx_array_push(&params);
-            if (h == NULL) {
-                return NGX_CONF_ERROR;
-            }
-
-            *h = dst[i];
-        }
-
+        n = conf->params_source->nelts;
         src = prev->params_source->elts;
-        for (i = 0; i < prev->params_source->nelts; i++) {
-            found = 0;
 
-            temp_params = params.elts;
-            for (j = 0; j < params.nelts; j++) {
-                if (temp_params[j].key.len == src[i].key.len
-                    && ngx_strcasecmp(temp_params[j].key.data, src[i].key.data)
+        for (i = 0; i < prev->params_source->nelts; i++) {
+            dst = conf->params_source->elts;
+
+            for (j = 0; j < n; j++) {
+                if (dst[j].key.len == src[i].key.len
+                    && ngx_strncasecmp(dst[j].key.data, src[i].key.data,
+                                       src[i].key.len)
                        == 0)
                 {
-                    found = 1;
                     break;
                 }
             }
 
-            if (found) {
+            if (j != n) {
                 continue;
             }
 
-            h = ngx_array_push(conf->params_source);
-            if (h == NULL) {
+            param = ngx_array_push(conf->params_source);
+            if (param == NULL) {
                 return NGX_CONF_ERROR;
             }
 
-            *h = src[i];
+            *param = src[i];
         }
 #endif
     }
