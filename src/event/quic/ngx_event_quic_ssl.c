@@ -725,6 +725,9 @@ static ngx_int_t
 ngx_quic_handshake(ngx_connection_t *c)
 {
     int                     n, sslerr;
+#if (NGX_EXT)
+    ngx_time_t             *tp;
+#endif
     ngx_ssl_conn_t         *ssl_conn;
     ngx_quic_frame_t       *frame;
     ngx_quic_connection_t  *qc;
@@ -798,6 +801,11 @@ ngx_quic_handshake(ngx_connection_t *c)
 #endif
 
     c->ssl->handshaked = 1;
+
+#if (NGX_EXT)
+    tp = ngx_timeofday();
+    c->ssl->handshake_end_msec = tp->sec * 1000 + tp->msec;
+#endif
 
     frame = ngx_quic_alloc_frame(c);
     if (frame == NULL) {
@@ -906,6 +914,9 @@ ngx_quic_init_connection(ngx_connection_t *c)
     size_t                  clen;
     ssize_t                 len;
     ngx_str_t               dcid;
+#if (NGX_EXT)
+    ngx_time_t             *tp;
+#endif
     ngx_ssl_conn_t         *ssl_conn;
     ngx_quic_socket_t      *qsock;
     ngx_quic_connection_t  *qc;
@@ -942,6 +953,11 @@ ngx_quic_init_connection(ngx_connection_t *c)
     if (ngx_ssl_create_connection(qc->conf->ssl, c, 0) != NGX_OK) {
         return NGX_ERROR;
     }
+
+#if (NGX_EXT)
+    tp = ngx_timeofday();
+    c->ssl->handshake_start_msec = tp->sec * 1000 + tp->msec;
+#endif
 
     c->ssl->no_wait_shutdown = 1;
 

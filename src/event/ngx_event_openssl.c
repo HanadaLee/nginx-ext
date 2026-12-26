@@ -53,6 +53,9 @@ static ngx_int_t ngx_ssl_try_early_data(ngx_connection_t *c);
 static void ngx_ssl_handshake_handler(ngx_event_t *ev);
 
 #if (NGX_EXT)
+#if (OPENSSL_VERSION_NUMBER >= 0x10002000L)
+static ngx_int_t ngx_ssl_handshake_retry(ngx_connection_t *c, int sslerr);
+#endif
 static void ngx_ssl_handshake_delay_handler(ngx_event_t *ev);
 static void ngx_ssl_handshake_delay_cleanup(void *data);
 #endif
@@ -2392,6 +2395,48 @@ ngx_ssl_handshake_delay_cleanup(void *data)
 #endif
 
 
+#if (NGX_EXT)
+#if (OPENSSL_VERSION_NUMBER >= 0x10002000L)
+
+static ngx_int_t
+ngx_ssl_handshake_retry(ngx_connection_t *c, int sslerr)
+{
+    if (sslerr == SSL_ERROR_WANT_X509_LOOKUP
+#ifdef SSL_ERROR_PENDING_SESSION
+        || sslerr == SSL_ERROR_PENDING_SESSION
+#endif
+#ifdef SSL_ERROR_WANT_CLIENT_HELLO_CB
+        || sslerr == SSL_ERROR_WANT_CLIENT_HELLO_CB
+#endif
+#ifdef SSL_ERROR_PENDING_CERTIFICATE
+        || sslerr == SSL_ERROR_PENDING_CERTIFICATE
+#endif
+#ifdef SSL_ERROR_WANT_RETRY_VERIFY
+        || sslerr == SSL_ERROR_WANT_RETRY_VERIFY
+#endif
+       )
+    {
+        c->read->handler = ngx_ssl_handshake_handler;
+        c->write->handler = ngx_ssl_handshake_handler;
+
+        if (ngx_handle_read_event(c->read, 0) != NGX_OK) {
+            return NGX_ERROR;
+        }
+
+        if (ngx_handle_write_event(c->write, 0) != NGX_OK) {
+            return NGX_ERROR;
+        }
+
+        return NGX_AGAIN;
+    }
+
+    return NGX_DECLINED;
+}
+
+#endif
+#endif
+
+
 ngx_int_t
 ngx_ssl_handshake(ngx_connection_t *c)
 {
@@ -2521,37 +2566,15 @@ ngx_ssl_handshake(ngx_connection_t *c)
         return NGX_AGAIN;
     }
 
-#if (NGX_EXT && OPENSSL_VERSION_NUMBER >= 0x10002000L)
+#if (NGX_EXT)
+#if (OPENSSL_VERSION_NUMBER >= 0x10002000L)
 
-    if (sslerr == SSL_ERROR_WANT_X509_LOOKUP
-#ifdef SSL_ERROR_PENDING_SESSION
-        || sslerr == SSL_ERROR_PENDING_SESSION
-#endif
-#ifdef SSL_ERROR_WANT_CLIENT_HELLO_CB
-        || sslerr == SSL_ERROR_WANT_CLIENT_HELLO_CB
-#endif
-#ifdef SSL_ERROR_PENDING_CERTIFICATE
-        || sslerr == SSL_ERROR_PENDING_CERTIFICATE
-#endif
-#ifdef SSL_ERROR_WANT_RETRY_VERIFY
-        || sslerr == SSL_ERROR_WANT_RETRY_VERIFY
-#endif
-       )
-    {
-        c->read->handler = ngx_ssl_handshake_handler;
-        c->write->handler = ngx_ssl_handshake_handler;
-
-        if (ngx_handle_read_event(c->read, 0) != NGX_OK) {
-            return NGX_ERROR;
-        }
-
-        if (ngx_handle_write_event(c->write, 0) != NGX_OK) {
-            return NGX_ERROR;
-        }
-
-        return NGX_AGAIN;
+    rc = ngx_ssl_handshake_retry(c, sslerr);
+    if (rc != NGX_DECLINED) {
+        return rc;
     }
 
+#endif
 #endif
 
     err = (sslerr == SSL_ERROR_SYSCALL) ? ngx_errno : 0;
@@ -2711,6 +2734,17 @@ ngx_ssl_try_early_data(ngx_connection_t *c)
 
         return NGX_AGAIN;
     }
+
+#if (NGX_EXT)
+#if (OPENSSL_VERSION_NUMBER >= 0x10002000L)
+
+    rc = ngx_ssl_handshake_retry(c, sslerr);
+    if (rc != NGX_DECLINED) {
+        return rc;
+    }
+
+#endif
+#endif
 
     err = (sslerr == SSL_ERROR_SYSCALL) ? ngx_errno : 0;
 
@@ -7157,7 +7191,7 @@ ngx_ssl_get_handshake_time(ngx_connection_t *c, ngx_pool_t *pool, ngx_str_t *s)
     u_char          *p;
     ngx_time_t      *tp;
 
-    if (c->ssl == NULL) {
+    if (c->ssl == NULL || c->ssl->handshake_start_msec == 0) {
         ngx_str_null(s);
 
         return NGX_OK;
