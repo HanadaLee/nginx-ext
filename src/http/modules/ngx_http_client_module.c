@@ -218,7 +218,7 @@ static u_char ngx_http_client_default_conf[] =
 "        proxy_request_buffering off;\n"
 #if (NGX_HTTP_SSL)
 "        proxy_ssl_server_name on;\n"
-"        proxy_ssl_name $http_host;\n"
+"        proxy_ssl_name $proxy_http_host;\n"
 #endif
 "    }\n"
 "}\n"
@@ -538,7 +538,6 @@ ngx_http_client_create_request(ngx_cycle_t *cycle, ngx_log_t *log,
 
     client->pool = pool;
     client->server = server;
-    client->post = *post;
     client->last = &client->out;
     client->rc = NGX_ERROR;
 
@@ -549,7 +548,6 @@ ngx_http_client_create_request(ngx_cycle_t *cycle, ngx_log_t *log,
             return NGX_ERROR;
         }
 
-        client->stream->notify = stream->notify;
         client->stream->request_body_streaming = stream->request_body_streaming;
         client->connection.recv = ngx_http_client_recv;
         client->connection.send_chain = ngx_http_client_send_chain;
@@ -616,6 +614,7 @@ ngx_http_client_create_request(ngx_cycle_t *cycle, ngx_log_t *log,
     if (ngx_http_client_init_request(client, request) != NGX_OK) {
         if (client->request) {
             ngx_http_free_request(client->request, 0);
+            ngx_close_connection(c);
         }
 
         if (client->done.posted) {
@@ -624,6 +623,14 @@ ngx_http_client_create_request(ngx_cycle_t *cycle, ngx_log_t *log,
 
         ngx_destroy_pool(pool);
         return NGX_ERROR;
+    }
+
+    /* Parsing errors can generate a response during initialization. */
+
+    client->post = *post;
+
+    if (stream != NULL) {
+        client->stream->notify = stream->notify;
     }
 
     if (request->timeout) {
@@ -1224,6 +1231,10 @@ ngx_http_client_process_response_headers(ngx_http_request_t *r)
 
     client = ngx_http_client_from_connection(r->connection);
 
+    if (client->stream != NULL && client->stream->notify == NULL) {
+        return NGX_ERROR;
+    }
+
     r->header_sent = 1;
     status = r->headers_out.status;
     client->response.status = status;
@@ -1589,6 +1600,11 @@ ngx_http_client_recv(ngx_connection_t *c, u_char *buf, size_t size)
 
     client = ngx_http_client_from_connection(c);
     stream = client->stream;
+
+    if (stream->notify == NULL) {
+        return NGX_ERROR;
+    }
+
     b = stream->input;
 
     if (b == NULL && stream->request_body_streaming && !stream->eof) {
