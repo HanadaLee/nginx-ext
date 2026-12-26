@@ -946,6 +946,7 @@ ngx_http_upstream_create_next(ngx_http_request_t *r)
     }
 
     r->upstream->continuation = 1;
+    r->upstream->method = u->method;
 #if (NGX_HTTP_CACHE)
     r->upstream->cache_status = u->cache_status;
     r->upstream->cacheable = u->cacheable;
@@ -1049,7 +1050,9 @@ ngx_http_upstream_init_request(ngx_http_request_t *r)
     u = r->upstream;
 
 #if (NGX_EXT)
-    u->method = r->method_name;
+    if (!u->method_converted && !u->continuation) {
+        u->method = r->method_name;
+    }
 #endif
 
 #if (NGX_HTTP_CACHE)
@@ -1421,6 +1424,9 @@ ngx_http_upstream_cache(ngx_http_request_t *r, ngx_http_upstream_t *u)
 
         if (r->method == NGX_HTTP_HEAD && u->conf->cache_convert_head) {
             u->method = ngx_http_core_get_method;
+#if (NGX_EXT)
+            u->method_converted = 1;
+#endif
         }
 
         if (ngx_http_file_cache_new(r) != NGX_OK) {

@@ -614,6 +614,7 @@ struct ngx_http_upstream_s {
 #if (NGX_EXT)
     unsigned                         error_page:1;
     unsigned                         continuation:1;
+    unsigned                         method_converted:1;
 #endif
 
     unsigned                         request_sent:1;

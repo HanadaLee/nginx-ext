@@ -1963,35 +1963,33 @@ ngx_http_proxy_create_request(ngx_http_request_t *r)
 #endif
 
 #if (NGX_EXT)
+
+    if (!u->method_converted && !u->continuation) {
 #if (NGX_EXPR)
-
-    rc = ngx_http_get_expr_complex_value(r, plcf->method, &method);
-
-    if (rc == NGX_ERROR) {
-        return NGX_ERROR;
-    }
-
-    if (rc == NGX_OK) {
-        u->method = method;
-
-    } else {
-        method = u->method;
-    }
-
-#else
-
-    if (plcf->method) {
-        if (ngx_http_complex_value(r, plcf->method, &method) != NGX_OK) {
+        rc = ngx_http_get_expr_complex_value(r, plcf->method, &method);
+        if (rc == NGX_ERROR) {
             return NGX_ERROR;
         }
 
-        u->method = method;
+        if (rc == NGX_OK) {
+            u->method = method;
 
-    } else {
-        method = u->method;
+        } else if (rc == NGX_DECLINED) {
+            u->method = r->method_name;
+        }
+#else
+        if (plcf->method != NULL) {
+            if (ngx_http_complex_value(r, plcf->method, &method) != NGX_OK) {
+                return NGX_ERROR;
+            }
+
+            u->method = method;
+        }
+#endif
     }
 
-#endif
+    method = u->method;
+
 #else
 
     if (u->method.len) {
