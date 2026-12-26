@@ -22,6 +22,9 @@ typedef struct {
     ngx_array_t  *codes;        /* uintptr_t */
 
     ngx_uint_t    stack_size;
+#if (NGX_EXT)
+    ngx_uint_t    if_end;
+#endif
 
     ngx_flag_t    log;
     ngx_flag_t    uninitialized_variable_warn;
@@ -33,6 +36,12 @@ typedef struct {
     ngx_http_script_if_op_e  type;
     ngx_uint_t               index;
 } ngx_http_rewrite_if_op_t;
+
+
+typedef struct {
+    ngx_http_script_code_pt  code;
+    uintptr_t                next;
+} ngx_http_rewrite_skip_t;
 #endif
 
 
@@ -61,6 +70,7 @@ static char * ngx_http_rewrite_value(ngx_conf_t *cf,
     ngx_http_rewrite_loc_conf_t *lcf, ngx_str_t *value);
 
 #if (NGX_EXT)
+static void ngx_http_rewrite_skip_elif(ngx_http_script_engine_t *e);
 static char *ngx_http_rewrite_parse_if_condition(ngx_conf_t *cf,
     ngx_http_rewrite_loc_conf_t *lcf, ngx_str_t *value,
     ngx_uint_t begin, ngx_uint_t last, ngx_uint_t depth);
@@ -630,6 +640,21 @@ ngx_http_rewrite_break(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
 }
 
 
+#if (NGX_EXT)
+
+static void
+ngx_http_rewrite_skip_elif(ngx_http_script_engine_t *e)
+{
+    ngx_http_rewrite_skip_t  *code;
+
+    code = (ngx_http_rewrite_skip_t *) e->ip;
+
+    e->ip += e->if_matched ? code->next : sizeof(ngx_http_rewrite_skip_t);
+}
+
+#endif
+
+
 static char *
 ngx_http_rewrite_if(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
 {
@@ -642,14 +667,31 @@ ngx_http_rewrite_if(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
     ngx_conf_t                    save;
     ngx_http_module_t            *module;
     ngx_http_conf_ctx_t          *ctx, *pctx;
+#if (NGX_EXT)
+    ngx_http_script_code_pt       branch;
+    ngx_http_rewrite_skip_t      *guard;
+#endif
     ngx_http_core_loc_conf_t     *clcf, *pclcf;
     ngx_http_script_if_code_t    *if_code;
     ngx_http_rewrite_loc_conf_t  *nlcf;
 
 #if (NGX_EXT)
-    ngx_str_t                    *value;
+    if (ngx_strcmp(cmd->name.data, "if") == 0) {
+        branch = ngx_http_script_if_code;
 
-    value = cf->args->elts;
+    } else {
+        if (lcf->codes == NULL || lcf->if_end == 0
+            || lcf->if_end != lcf->codes->nelts)
+        {
+            ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
+                               "\"%V\" without a preceding \"if\" or \"elif\"",
+                               &cmd->name);
+            return NGX_CONF_ERROR;
+        }
+
+        branch = (ngx_strcmp(cmd->name.data, "elif") == 0)
+                 ? ngx_http_script_elif_code : ngx_http_script_else_code;
+    }
 #endif
 
     ctx = ngx_pcalloc(cf->pool, sizeof(ngx_http_conf_ctx_t));
@@ -696,11 +738,21 @@ ngx_http_rewrite_if(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
     }
 
 #if (NGX_EXT)
-    /* else does not require conditions */
-    if (value[0].len != 4 || ngx_strcmp(value[0].data, "else") != 0) {
-        if (ngx_http_rewrite_if_condition(cf, lcf) != NGX_CONF_OK) {
+    if (branch == ngx_http_script_elif_code) {
+        /* Skip the condition as well as the body after a match. */
+
+        guard = ngx_array_push_n(lcf->codes, sizeof(ngx_http_rewrite_skip_t));
+        if (guard == NULL) {
             return NGX_CONF_ERROR;
         }
+
+        guard->code = ngx_http_rewrite_skip_elif;
+    }
+
+    if (branch != ngx_http_script_else_code
+        && ngx_http_rewrite_if_condition(cf, lcf) != NGX_CONF_OK)
+    {
+        return NGX_CONF_ERROR;
     }
 #else
     if (ngx_http_rewrite_if_condition(cf, lcf) != NGX_CONF_OK) {
@@ -714,20 +766,7 @@ ngx_http_rewrite_if(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
     }
 
 #if (NGX_EXT)
-    if (value[0].len == 2 && ngx_strcmp(value[0].data, "if") == 0) {
-        if_code->code = ngx_http_script_if_code;
-
-    } else if (value[0].len == 4 && ngx_strcmp(value[0].data, "elif") == 0) {
-        if_code->code = ngx_http_script_elif_code;
-
-    } else if (value[0].len == 4 && ngx_strcmp(value[0].data, "else") == 0) {
-        if_code->code = ngx_http_script_else_code;
-
-    } else {
-        ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
-                           "invalid directive \"%V\"", &value[0]);
-        return NGX_CONF_ERROR;
-    }
+    if_code->code = branch;
 #else
     if_code->code = ngx_http_script_if_code;
 #endif
@@ -769,6 +808,16 @@ ngx_http_rewrite_if(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
 
     if_code->next = (u_char *) lcf->codes->elts + lcf->codes->nelts
                                                 - (u_char *) if_code;
+
+#if (NGX_EXT)
+    if (branch == ngx_http_script_elif_code) {
+        guard = (ngx_http_rewrite_skip_t *)
+                    ((u_char *) lcf->codes->elts + lcf->if_end);
+        guard->next = lcf->codes->nelts - lcf->if_end;
+    }
+
+    lcf->if_end = (branch == ngx_http_script_else_code) ? 0 : lcf->codes->nelts;
+#endif
 
     /* the code array belong to parent block */
 
