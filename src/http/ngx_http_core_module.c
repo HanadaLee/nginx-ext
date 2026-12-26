@@ -2595,25 +2595,34 @@ ngx_http_gzip_quantity(u_char *p, u_char *last)
 ngx_int_t
 ngx_http_get_request_id(ngx_http_request_t *r, ngx_str_t *id)
 {
-    ngx_http_core_loc_conf_t   *clcf;
-
-    u_char                      ch, *p, *buf;
-    ngx_time_t                 *tp;
-    ngx_list_part_t            *part;
-    ngx_table_elt_t            *header;
-    ngx_uint_t                  i, j;
-    uint64_t                    random_bytes[2];
+    u_char                     ch, *p, *buf;
+    uint64_t                   random_bytes[2];
+    ngx_uint_t                 i, j;
+    ngx_time_t                *tp;
+    ngx_list_part_t           *part;
+    ngx_table_elt_t           *header;
+    ngx_http_core_loc_conf_t  *clcf;
 
     static uint64_t             counter, key[2];
 
-    if (r->request_id.len > 0) {
-        *id = r->request_id;
+    if (r->id.len > 0) {
+        *id = r->id;
         return NGX_OK;
     }
 
-    if (r != r->main && ngx_http_get_request_id(r->main, id) == NGX_OK) {
-        r->request_id = *id;
+    if (r != r->main) {
+        if (r->main == NULL
+            || ngx_http_get_request_id(r->main, id) != NGX_OK)
+        {
+            return NGX_ERROR;
+        }
+
+        r->id = *id;
         return NGX_OK;
+    }
+
+    if (r->id_resolving || r->pool == NULL || r->loc_conf == NULL) {
+        return NGX_ERROR;
     }
 
     clcf = ngx_http_get_module_loc_conf(r, ngx_http_core_module);
@@ -2663,22 +2672,24 @@ ngx_http_get_request_id(ngx_http_request_t *r, ngx_str_t *id)
                     break;
                 }
 
-                r->request_id = header[i].value;
-                *id = r->request_id;
+                r->id = header[i].value;
+                *id = r->id;
                 return NGX_OK;
             }
         }
     }
 
     if (clcf->request_id_algorithm == NGX_HTTP_REQUEST_ID_HEXID) {
+        r->id_resolving = 1;
         buf = ngx_pnalloc(r->pool, 32);
+        r->id_resolving = 0;
         if (buf == NULL) {
             return NGX_ERROR;
         }
 
-        r->request_id.len = 32;
-        r->request_id.data = buf;
-        *id = r->request_id;
+        r->id.len = 32;
+        r->id.data = buf;
+        *id = r->id;
 
         if (counter == 0) {
 #if (NGX_OPENSSL)
@@ -2709,10 +2720,12 @@ ngx_http_get_request_id(ngx_http_request_t *r, ngx_str_t *id)
 
 
     /* NGX_HTTP_REQUEST_ID_TRACEID */
+    r->id_resolving = 1;
     buf = ngx_pnalloc(r->pool,
                       NGX_TIME_T_LEN + ngx_cycle->hostname.len
                       + NGX_INT64_LEN + NGX_ATOMIC_T_LEN
                       + NGX_INT_T_LEN + 4);
+    r->id_resolving = 0;
     if (buf == NULL) {
         return NGX_ERROR;
     }
@@ -2722,9 +2735,9 @@ ngx_http_get_request_id(ngx_http_request_t *r, ngx_str_t *id)
                     tp->sec, ngx_cycle->hostname.len, ngx_cycle->hostname.data,
                     ngx_pid, r->connection->number, r->connection->requests);
 
-    r->request_id.len = p - buf;
-    r->request_id.data = buf;
-    *id = r->request_id;
+    r->id.len = p - buf;
+    r->id.data = buf;
+    *id = r->id;
 
     return NGX_OK;
 }

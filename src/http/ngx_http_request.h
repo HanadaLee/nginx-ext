@@ -430,7 +430,7 @@ struct ngx_http_request_s {
     ngx_str_t                         schema;
 
 #if (NGX_EXT)
-    ngx_str_t                         request_id;
+    ngx_str_t                         id;
 #endif
 
     ngx_chain_t                      *out;
@@ -582,6 +582,10 @@ struct ngx_http_request_s {
 
     unsigned                          background:1;
     unsigned                          health_check:1;
+
+#if (NGX_EXT)
+    unsigned                          id_resolving:1;
+#endif
 
     /* used to parse HTTP headers */
 

@@ -4334,12 +4334,11 @@ static u_char *
 ngx_http_log_error(ngx_log_t *log, u_char *buf, size_t len)
 {
     u_char              *p;
+#if (NGX_EXT)
+    ngx_str_t            id;
+#endif
     ngx_http_request_t  *r;
     ngx_http_log_ctx_t  *ctx;
-
-#if (NGX_EXT)
-    ngx_str_t            request_id;
-#endif
 
     if (log->action) {
         p = ngx_snprintf(buf, len, " while %s", log->action);
@@ -4357,15 +4356,24 @@ ngx_http_log_error(ngx_log_t *log, u_char *buf, size_t len)
     if (r) {
 
 #if (NGX_EXT)
-        if (ngx_http_get_request_id(r, &request_id) != NGX_OK
-            || request_id.len == 0)
+        id.len = 0;
+        id.data = NULL;
+
+        if (r->id.len > 0) {
+            id = r->id;
+
+        } else if (r->main != NULL
+                   && r->main->http_state >= NGX_HTTP_PROCESS_REQUEST_STATE
+                   && ngx_http_get_request_id(r, &id) != NGX_OK)
         {
-            return r->log_handler(r, ctx->current_request, p, len);
+            id.len = 0;
         }
 
-        buf = p;
-        p = ngx_snprintf(buf, len, ", request_id: %V", &request_id);
-        len -= p - buf;
+        if (id.len > 0) {
+            buf = p;
+            p = ngx_snprintf(buf, len, ", request_id: %V", &id);
+            len -= p - buf;
+        }
 #endif
 
         return r->log_handler(r, ctx->current_request, p, len);
