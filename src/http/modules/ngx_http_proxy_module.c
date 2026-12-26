@@ -4840,7 +4840,7 @@ rule_match:
 
     } else {
         replacement.data = ngx_pnalloc(r->pool,
-                                    sizeof("Thu, 31-Dec-37 23:55:55 GMT") - 1);
+                                  sizeof("Fri, 31-Dec-9999 23:59:59 GMT") - 1);
         if (replacement.data == NULL) {
             return NGX_ERROR;
         }
