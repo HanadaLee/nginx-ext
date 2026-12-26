@@ -1533,12 +1533,12 @@ ngx_http_upstream_cache(ngx_http_request_t *r, ngx_http_upstream_t *u)
         background = ngx_http_upstream_get_flag(r,
                                          u->conf->cache_background_update_conf,
                                          u->conf->cache_background_update);
-        if (!c->lock_expired_uncached && !c->must_revalidate
+        if (!c->lock_expired_uncached && !c->stale_must_revalidate
             && ((stale & NGX_HTTP_UPSTREAM_FT_UPDATING)
                 || c->stale_updating) && !r->background
             && background)
 #else
-        if (!c->lock_expired_uncached && !c->must_revalidate
+        if (!c->lock_expired_uncached && !c->stale_must_revalidate
             && ((u->conf->cache_use_stale & NGX_HTTP_UPSTREAM_FT_UPDATING)
                 || c->stale_updating) && !r->background
             && u->conf->cache_background_update)
@@ -1568,11 +1568,11 @@ ngx_http_upstream_cache(ngx_http_request_t *r, ngx_http_upstream_t *u)
         stale = ngx_http_upstream_get_bitmask(r,
                                               u->conf->cache_use_stale_conf,
                                               u->conf->cache_use_stale);
-        if (!c->must_revalidate
+        if (!c->stale_must_revalidate
             && ((stale & NGX_HTTP_UPSTREAM_FT_UPDATING)
                 || c->stale_updating) && !r->background)
 #else
-        if (!c->must_revalidate
+        if (!c->stale_must_revalidate
             && ((u->conf->cache_use_stale & NGX_HTTP_UPSTREAM_FT_UPDATING)
                 || c->stale_updating) && !r->background)
 #endif
@@ -1630,6 +1630,9 @@ ngx_http_upstream_cache(ngx_http_request_t *r, ngx_http_upstream_t *u)
         c->valid_sec = 0;
         c->updating_sec = 0;
         c->error_sec = 0;
+#if (NGX_EXT)
+        c->must_revalidate = 0;
+#endif
 
         u->buffer.start = NULL;
         u->cache_status = NGX_HTTP_CACHE_EXPIRED;
@@ -3062,6 +3065,14 @@ ngx_http_upstream_reinit(ngx_http_request_t *r, ngx_http_upstream_t *u)
 #if (NGX_HTTP_CACHE)
 
     if (r->cache) {
+#if (NGX_EXT)
+        /* Discard freshness directives from the previous attempt. */
+
+        r->cache->valid_sec = 0;
+        r->cache->updating_sec = 0;
+        r->cache->error_sec = 0;
+        r->cache->must_revalidate = 0;
+#endif
         u->buffer.pos += r->cache->header_start;
     }
 
@@ -3871,7 +3882,7 @@ ngx_http_upstream_test_next(ngx_http_request_t *r, ngx_http_upstream_t *u)
 
         if (u->cache_status == NGX_HTTP_CACHE_EXPIRED
 #if (NGX_EXT)
-            && !r->cache->must_revalidate
+            && !r->cache->stale_must_revalidate
 #endif
 #if (NGX_EXT && NGX_EXPR)
             && (stale & un->mask))
@@ -3919,6 +3930,9 @@ ngx_http_upstream_test_next(ngx_http_request_t *r, ngx_http_upstream_t *u)
     {
         time_t     now, valid, updating, error;
         ngx_int_t  rc;
+#if (NGX_EXT)
+        ngx_uint_t  must_revalidate;
+#endif
 
         ngx_log_debug0(NGX_LOG_DEBUG_HTTP, r->connection->log, 0,
                        "http upstream not modified");
@@ -3928,6 +3942,9 @@ ngx_http_upstream_test_next(ngx_http_request_t *r, ngx_http_upstream_t *u)
         valid = r->cache->valid_sec;
         updating = r->cache->updating_sec;
         error = r->cache->error_sec;
+#if (NGX_EXT)
+        must_revalidate = r->cache->must_revalidate;
+#endif
 
         rc = u->reinit_request(r);
 
@@ -3951,6 +3968,9 @@ ngx_http_upstream_test_next(ngx_http_request_t *r, ngx_http_upstream_t *u)
             valid = r->cache->valid_sec;
             updating = r->cache->updating_sec;
             error = r->cache->error_sec;
+#if (NGX_EXT)
+            must_revalidate |= r->cache->must_revalidate;
+#endif
         }
 
         if (valid == 0) {
@@ -3972,6 +3992,9 @@ ngx_http_upstream_test_next(ngx_http_request_t *r, ngx_http_upstream_t *u)
             r->cache->valid_sec = valid;
             r->cache->updating_sec = updating;
             r->cache->error_sec = error;
+#if (NGX_EXT)
+            r->cache->must_revalidate = must_revalidate;
+#endif
 
             r->cache->date = now;
 
@@ -6090,7 +6113,7 @@ ngx_http_upstream_next(ngx_http_request_t *r, ngx_http_upstream_t *u,
 
         if (u->cache_status == NGX_HTTP_CACHE_EXPIRED
 #if (NGX_EXT)
-            && !r->cache->must_revalidate
+            && !r->cache->stale_must_revalidate
 #endif
 #if (NGX_EXT && NGX_EXPR)
             && ((stale & ft_type) || r->cache->stale_error))
@@ -6847,7 +6870,7 @@ ngx_http_upstream_process_cache_control(ngx_http_request_t *r,
 extensions:
 
 #if (NGX_EXT)
-    if (must_revalidate) {
+    if (must_revalidate || r->cache->must_revalidate) {
         /*
          * must-revalidate/proxy-revalidate forbid serving stale, so skip
          * stale-* response extensions and configured stale defaults.

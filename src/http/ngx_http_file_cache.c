@@ -1361,6 +1361,7 @@ ngx_http_file_cache_read(ngx_http_request_t *r, ngx_http_cache_t *c)
         && c->valid_sec < ngx_time()
         && (ngx_msec_int_t) (c->wait_time - ngx_current_msec) <= 0)
     {
+        c->stale_must_revalidate = c->must_revalidate;
         c->lock_expired_uncached = 1;
         return NGX_HTTP_CACHE_STALE;
     }
@@ -1371,6 +1372,9 @@ ngx_http_file_cache_read(ngx_http_request_t *r, ngx_http_cache_t *c)
     if (c->valid_sec < now) {
         c->stale_updating = c->valid_sec + c->updating_sec >= now;
         c->stale_error = c->valid_sec + c->error_sec >= now;
+#if (NGX_EXT)
+        c->stale_must_revalidate = c->must_revalidate;
+#endif
 
         ngx_shmtx_lock(&cache->shpool->mutex);
 

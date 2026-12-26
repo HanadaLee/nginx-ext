@@ -189,6 +189,7 @@ struct ngx_http_cache_s {
     unsigned                         stale_updating:1;
     unsigned                         stale_error:1;
 #if (NGX_EXT)
+    unsigned                         stale_must_revalidate:1;
     unsigned                         must_revalidate:1;
 #endif
 };
