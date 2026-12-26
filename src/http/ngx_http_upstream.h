@@ -101,9 +101,9 @@ typedef enum {
     NGX_HTTP_UPSTREAM_ERR_INTERNAL_ERROR
 } ngx_http_upstream_error_e;
 
-#endif
+#define NGX_HTTP_UPSTREAM_NOTIFY_CACHED_CONNECTION_ERROR  0x80
 
-#define NGX_HTTP_UPSTREAM_NOTIFY_CACHED_CONNECTION_ERROR 0x80
+#endif
 
 #define NGX_HTTP_UPSTREAM_NOTIFY_HEADER      0x1
 
@@ -294,9 +294,9 @@ typedef struct {
     ngx_array_t                     *pass_headers;
 #if (NGX_EXT)
 #if (NGX_EXPR)
-    ngx_http_upstream_hide_cookies_t *hide_cookies;
+    ngx_http_upstream_hide_cookies_t  *hide_cookies;
 #else
-    ngx_array_t                      *hide_cookies;
+    ngx_array_t                     *hide_cookies;
 #endif
 #endif
 

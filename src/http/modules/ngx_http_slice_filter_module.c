@@ -19,16 +19,16 @@
 
 
 typedef struct {
-    size_t                       size;
+    size_t               size;
 #if (NGX_EXT)
 #if (NGX_EXPR)
-    ngx_array_t                 *enable;
+    ngx_array_t         *enable;
 #else
-    ngx_flag_t                   enable;
+    ngx_flag_t           enable;
 #endif
-    ngx_array_t                 *bypass;
-    ngx_flag_t                   verify_etag;
-    ngx_flag_t                   verify_last_modified;
+    ngx_array_t         *bypass;
+    ngx_flag_t           verify_etag;
+    ngx_flag_t           verify_last_modified;
 #endif
 } ngx_http_slice_loc_conf_t;
 
@@ -49,37 +49,37 @@ typedef enum {
 
 
 typedef struct {
-    ngx_array_t                 *ranges;
-    ngx_str_t                   *boundary;
-    ngx_str_t                    closing;
-    off_t                        length;
-    off_t                        position;
-    off_t                        source_start;
-    off_t                        source_end;
-    off_t                        source_position;
-    ngx_uint_t                   index;
-    ngx_uint_t                   source_index;
-    unsigned                     header_sent:1;
-    unsigned                     closed:1;
+    ngx_array_t         *ranges;
+    ngx_str_t           *boundary;
+    ngx_str_t            closing;
+    off_t                length;
+    off_t                position;
+    off_t                source_start;
+    off_t                source_end;
+    off_t                source_position;
+    ngx_uint_t           index;
+    ngx_uint_t           source_index;
+    unsigned             header_sent:1;
+    unsigned             closed:1;
 } ngx_http_slice_multipart_t;
 
 #endif
 
 
 typedef struct {
-    off_t                        start;
-    off_t                        end;
-    ngx_str_t                    range;
-    ngx_str_t                    etag;
+    off_t                start;
+    off_t                end;
+    ngx_str_t            range;
+    ngx_str_t            etag;
 #if (NGX_EXT)
-    ngx_str_t                    last_modified;
-    ngx_http_slice_error_e       error;
-    unsigned                     done:1;
-    unsigned                     background:1;
+    ngx_str_t            last_modified;
+    ngx_http_slice_error_e  error;
+    unsigned             done:1;
+    unsigned             background:1;
 #endif
-    unsigned                     last:1;
-    unsigned                     active:1;
-    ngx_http_request_t          *sr;
+    unsigned             last:1;
+    unsigned             active:1;
+    ngx_http_request_t  *sr;
 #if (NGX_EXT)
     ngx_http_slice_multipart_t  *multipart;
 #endif
@@ -89,19 +89,19 @@ typedef struct {
 #if (NGX_EXT)
 
 typedef struct {
-    ngx_http_range_filter_t      filter;
-    ngx_http_slice_ctx_t        *ctx;
-    ngx_chain_t                 *free;
-    ngx_chain_t                 *busy;
+    ngx_http_range_filter_t  filter;
+    ngx_http_slice_ctx_t    *ctx;
+    ngx_chain_t             *free;
+    ngx_chain_t             *busy;
 } ngx_http_slice_filter_ctx_t;
 
 #endif
 
 
 typedef struct {
-    off_t                        start;
-    off_t                        end;
-    off_t                        complete_length;
+    off_t                start;
+    off_t                end;
+    off_t                complete_length;
 } ngx_http_slice_content_range_t;
 
 
@@ -607,10 +607,10 @@ ngx_http_slice_header_filter(ngx_http_request_t *r)
 static ngx_int_t
 ngx_http_slice_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
 {
-    ngx_int_t                    rc;
-    ngx_chain_t                 *cl;
-    ngx_http_slice_ctx_t        *ctx;
-    ngx_http_slice_loc_conf_t   *slcf;
+    ngx_int_t                   rc;
+    ngx_chain_t                *cl;
+    ngx_http_slice_ctx_t       *ctx;
+    ngx_http_slice_loc_conf_t  *slcf;
 #if (NGX_EXT)
     ngx_http_slice_multipart_t  *mp;
 #endif

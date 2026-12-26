@@ -4008,7 +4008,7 @@ ngx_http_proxy_rewrite_redirect(ngx_http_request_t *r, ngx_table_elt_t *h,
     ngx_http_proxy_rewrite_t   *pr;
     ngx_http_proxy_loc_conf_t  *plcf;
 #if (NGX_EXT && NGX_EXPR)
-    ngx_uint_t                 level;
+    ngx_uint_t                  level;
 #endif
 
     plcf = ngx_http_get_module_loc_conf(r, ngx_http_proxy_module);

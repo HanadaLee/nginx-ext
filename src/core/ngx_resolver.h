@@ -185,9 +185,9 @@ typedef struct {
     ngx_resolver_ctx_t       *waiting;
 
 #if (NGX_EXT)
-    ngx_uint_t                  retry_mask;
+    ngx_uint_t                retry_mask;
     ngx_resolver_node_state_t  *state;
-    ngx_resolver_cache_t       *cache;
+    ngx_resolver_cache_t     *cache;
 #endif
 } ngx_resolver_node_t;
 
@@ -292,7 +292,7 @@ struct ngx_resolver_ctx_s {
     ngx_event_t              *event;
 
 #if (NGX_EXT)
-    ngx_resolver_t              *retry;
+    ngx_resolver_t           *retry;
     ngx_resolver_query_state_t  *query_state;
 #endif
 };

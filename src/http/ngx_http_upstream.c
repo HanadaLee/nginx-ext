@@ -7777,21 +7777,21 @@ static ngx_int_t
 ngx_http_upstream_rewrite_set_cookie(ngx_http_request_t *r, ngx_table_elt_t *h,
     ngx_uint_t offset)
 {
-#if (NGX_EXT)
-    ngx_http_upstream_t  *u;
-#if !(NGX_EXPR)
-    ngx_array_t          *hide_cookies;
-    ngx_str_t            *hide_cookie;
-    ngx_uint_t            i;
-#endif
-#if (NGX_HTTP_CACHE)
-    ngx_flag_t            cache_hide;
-#endif
-    u_char               *start, *p;
-    size_t                len;
-#endif
     ngx_int_t         rc;
     ngx_table_elt_t  *ho;
+#if (NGX_EXT)
+    u_char           *start, *p;
+    size_t            len;
+#if (NGX_HTTP_CACHE)
+    ngx_flag_t        cache_hide;
+#endif
+#if !(NGX_EXPR)
+    ngx_uint_t        i;
+    ngx_str_t        *hide_cookie;
+    ngx_array_t      *hide_cookies;
+#endif
+    ngx_http_upstream_t  *u;
+#endif
 
 #if (NGX_EXT)
     u = r->upstream;

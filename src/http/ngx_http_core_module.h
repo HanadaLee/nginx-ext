@@ -444,9 +444,9 @@ struct ngx_http_core_loc_conf_s {
     ngx_resolver_t  *resolver;             /* resolver */
 
 #if (NGX_EXT)
-    ngx_uint_t       resolver_next_nameserver;
-    ngx_int_t        resolver_next_nameserver_tries;
-    ngx_msec_t       resolver_next_nameserver_timeout;
+    ngx_uint_t    resolver_next_nameserver;
+    ngx_int_t     resolver_next_nameserver_tries;
+    ngx_msec_t    resolver_next_nameserver_timeout;
 #endif
 
     time_t        keepalive_header;        /* keepalive_timeout */

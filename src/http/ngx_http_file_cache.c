@@ -1,6 +1,5 @@
 
 /*
- * Copyright (C) 2025 Web Server LLC
  * Copyright (C) Igor Sysoev
  * Copyright (C) Nginx, Inc.
  */
@@ -314,7 +313,7 @@ ngx_http_file_cache_init(ngx_shm_zone_t *shm_zone, void *data)
     ngx_uint_t              n;
     ngx_http_file_cache_t  *cache;
 #if (NGX_EXT && !(NGX_WIN32))
-    ngx_queue_t                 *q;
+    ngx_queue_t             *q;
     ngx_http_file_cache_node_t  *fcn;
 #endif
 

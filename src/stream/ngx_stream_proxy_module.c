@@ -1427,10 +1427,10 @@ ngx_stream_proxy_ssl_init_connection(ngx_stream_session_t *s)
 #if (NGX_EXT && NGX_EXPR)
     if (ngx_stream_get_expr_flag_value(s, pscf->ssl_server_name)
         || pscf->ssl_verify)
-#else
-    if (pscf->ssl_server_name || pscf->ssl_verify)
-#endif
     {
+#else
+    if (pscf->ssl_server_name || pscf->ssl_verify) {
+#endif
         if (ngx_stream_proxy_ssl_name(s) != NGX_OK) {
             ngx_stream_proxy_finalize(s, NGX_STREAM_INTERNAL_SERVER_ERROR);
             return;
@@ -1613,11 +1613,10 @@ ngx_stream_proxy_ssl_name(ngx_stream_session_t *s)
     }
 
 #if (NGX_EXT && NGX_EXPR)
-    if (!ngx_stream_get_expr_flag_value(s, pscf->ssl_server_name))
+    if (!ngx_stream_get_expr_flag_value(s, pscf->ssl_server_name)) {
 #else
-    if (!pscf->ssl_server_name)
+    if (!pscf->ssl_server_name) {
 #endif
-    {
         goto done;
     }
 
