@@ -102,10 +102,12 @@ struct ngx_http_cache_early_s {
     ngx_chain_t                   *busy;
     off_t                          cursor;
     off_t                          seen;
+    off_t                          sent;
     ngx_msec_t                     last_progress;
     ngx_msec_t                     timeout;
     ngx_msec_t                     interval;
     unsigned                       queued:1;
+    unsigned                       send_timer:1;
 };
 
 #endif
@@ -4270,6 +4272,7 @@ ngx_http_cache_early_cleanup(void *data)
 {
     ngx_http_cache_early_t  *e = data;
 
+    ngx_event_t       *wev;
     ngx_http_cache_t  *c;
 
     if (e->cleanup->handler == NULL) {
@@ -4277,6 +4280,12 @@ ngx_http_cache_early_cleanup(void *data)
     }
 
     e->cleanup->handler = NULL;
+
+    wev = e->request->connection->write;
+
+    if (e->send_timer && wev->timer_set && !wev->delayed) {
+        ngx_del_timer(wev);
+    }
 
     ngx_http_cache_early_dequeue(e);
 
@@ -4499,7 +4508,7 @@ ngx_http_cache_early_send(ngx_http_request_t *r)
         }
     }
 
-    if (e->seen != available || wev->delayed || !wev->ready) {
+    if (e->seen != available || wev->delayed) {
         e->seen = available;
         e->last_progress = ngx_current_msec;
     }
@@ -4556,18 +4565,40 @@ ngx_http_cache_early_send(ngx_http_request_t *r)
 
     r->write_event_handler = ngx_http_cache_early_writer;
 
-    if (rc == NGX_AGAIN || wev->delayed || r->aio) {
+    busy = (rc == NGX_AGAIN || wev->delayed != 0 || r->aio != 0
+            || e->busy != 0 || r->buffered != 0
+            || r->connection->buffered != 0);
+
+    if (busy) {
         if (ngx_handle_write_event(wev, clcf->send_lowat) != NGX_OK) {
             return NGX_ERROR;
         }
-
-        if (!wev->delayed && !wev->ready && !wev->timer_set) {
-            ngx_add_timer(wev, clcf->send_timeout);
-        }
     }
 
-    busy = (rc == NGX_AGAIN || wev->delayed || !wev->ready || r->aio
-            || e->busy || r->buffered || r->connection->buffered);
+    /* Polling the cache must not prolong a stalled client write. */
+
+    if (wev->delayed) {
+        e->send_timer = 0;
+
+    } else if (busy && !wev->ready) {
+        if (!wev->timer_set || e->sent != r->connection->sent) {
+            ngx_add_timer(wev, clcf->send_timeout);
+            e->send_timer = 1;
+        }
+
+    } else if (e->send_timer) {
+        if (wev->timer_set) {
+            ngx_del_timer(wev);
+        }
+
+        e->send_timer = 0;
+    }
+
+    if (e->sent != r->connection->sent || (busy && !wev->ready)) {
+        e->last_progress = ngx_current_msec;
+    }
+
+    e->sent = r->connection->sent;
 
     if (!busy && (e->cursor < available || state == NGX_HTTP_EARLY_COMPLETE)) {
 
@@ -4580,7 +4611,7 @@ ngx_http_cache_early_send(ngx_http_request_t *r)
 
     timer = e->interval;
 
-    if (!r->aio && !wev->delayed && wev->ready) {
+    if (!busy || (!r->aio && !wev->delayed && wev->ready)) {
         left = (ngx_msec_int_t) (e->last_progress + e->timeout
                                  - ngx_current_msec);
         if (left <= 0) {
