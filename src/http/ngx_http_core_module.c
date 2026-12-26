@@ -4436,8 +4436,10 @@ ngx_http_core_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
                               NGX_HTTP_AUTO_REDIRECT_DEFAULT);
 
     if (conf->set_auto_redirect != NGX_HTTP_AUTO_REDIRECT_DEFAULT) {
-        /* overriding value set by some directives */
-        conf->auto_redirect = conf->set_auto_redirect;
+        conf->auto_redirect =
+            (conf->set_auto_redirect == NGX_HTTP_AUTO_REDIRECT_ON
+             && conf->name.len
+             && conf->name.data[conf->name.len - 1] == '/');
     }
 #endif
 
