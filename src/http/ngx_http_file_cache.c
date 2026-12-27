@@ -4077,6 +4077,7 @@ ngx_http_cache_early_open(ngx_http_request_t *r)
         return NGX_DECLINED;
     }
 
+    slot = &sh->slots[i];
     slot->readers[j] |= bit;
     size = slot->body_start;
     c->early_epoch = slot->epoch;
