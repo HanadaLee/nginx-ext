@@ -805,7 +805,8 @@ ngx_http_ssl_handshake(ngx_event_t *rev)
 
 #if (NGX_EXT)
             tp = ngx_timeofday();
-            c->ssl->handshake_start_msec = tp->sec * 1000 + tp->msec;
+            c->ssl->handshake_start_sec = tp->sec;
+            c->ssl->handshake_start_msec = tp->msec;
 #endif
 
             ngx_reusable_connection(c, 0);

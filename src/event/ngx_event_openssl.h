@@ -156,7 +156,9 @@ struct ngx_ssl_connection_s {
     ngx_event_handler_pt        saved_write_handler;
 
 #if (NGX_EXT)
+    time_t                      handshake_start_sec;
     ngx_msec_t                  handshake_start_msec;
+    time_t                      handshake_end_sec;
     ngx_msec_t                  handshake_end_msec;
     ngx_event_t                *handshake_delay;
 

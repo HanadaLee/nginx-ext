@@ -2524,7 +2524,8 @@ ngx_ssl_handshake(ngx_connection_t *c)
 
 #if (NGX_EXT)
         tp = ngx_timeofday();
-        c->ssl->handshake_end_msec = tp->sec * 1000 + tp->msec;
+        c->ssl->handshake_end_sec = tp->sec;
+        c->ssl->handshake_end_msec = tp->msec;
 #endif
 
         return NGX_OK;
@@ -7187,23 +7188,29 @@ ngx_ssl_get_client_v_remain(ngx_connection_t *c, ngx_pool_t *pool, ngx_str_t *s)
 ngx_int_t
 ngx_ssl_get_handshake_time(ngx_connection_t *c, ngx_pool_t *pool, ngx_str_t *s)
 {
-    ngx_msec_int_t   ms;
     u_char          *p;
     ngx_time_t      *tp;
+    ngx_msec_int_t   ms;
 
-    if (c->ssl == NULL || c->ssl->handshake_start_msec == 0) {
+    if (c->ssl == NULL
+        || (c->ssl->handshake_start_sec == 0
+            && c->ssl->handshake_start_msec == 0))
+    {
         ngx_str_null(s);
 
         return NGX_OK;
     }
 
-    tp = ngx_timeofday();
-
-    if (c->ssl->handshake_end_msec == 0) {
-        ms = tp->sec * 1000 + tp->msec - c->ssl->handshake_start_msec;
+    if (c->ssl->handshake_end_sec == 0 && c->ssl->handshake_end_msec == 0) {
+        tp = ngx_timeofday();
+        ms = (ngx_msec_int_t)
+             ((tp->sec - c->ssl->handshake_start_sec) * 1000
+              + (tp->msec - c->ssl->handshake_start_msec));
 
     } else {
-        ms = c->ssl->handshake_end_msec - c->ssl->handshake_start_msec;
+        ms = (ngx_msec_int_t)
+             ((c->ssl->handshake_end_sec - c->ssl->handshake_start_sec) * 1000
+              + (c->ssl->handshake_end_msec - c->ssl->handshake_start_msec));
     }
 
     ms = ngx_max(ms, 0);
@@ -7224,23 +7231,24 @@ ngx_int_t
 ngx_ssl_get_handshake_start_msec(ngx_connection_t *c, ngx_pool_t *pool,
     ngx_str_t *s)
 {
-    ngx_msec_t       ms;
-    u_char          *p;
+    u_char  *p;
 
-    if (c->ssl == NULL || c->ssl->handshake_start_msec == 0) {
+    if (c->ssl == NULL
+        || (c->ssl->handshake_start_sec == 0
+            && c->ssl->handshake_start_msec == 0))
+    {
         ngx_str_null(s);
 
         return NGX_OK;
     }
-
-    ms = c->ssl->handshake_start_msec;
 
     p = ngx_pnalloc(pool, NGX_TIME_T_LEN + 4);
     if (p == NULL) {
         return NGX_ERROR;
     }
 
-    s->len = ngx_sprintf(p, "%T.%03M", (time_t) ms / 1000, ms % 1000) - p;
+    s->len = ngx_sprintf(p, "%T.%03M", c->ssl->handshake_start_sec,
+                         c->ssl->handshake_start_msec) - p;
     s->data = p;
 
     return NGX_OK;
@@ -7251,23 +7259,24 @@ ngx_int_t
 ngx_ssl_get_handshake_end_msec(ngx_connection_t *c, ngx_pool_t *pool,
     ngx_str_t *s)
 {
-    ngx_msec_t       ms;
-    u_char          *p;
+    u_char  *p;
 
-    if (c->ssl == NULL || c->ssl->handshake_end_msec == 0) {
+    if (c->ssl == NULL
+        || (c->ssl->handshake_end_sec == 0
+            && c->ssl->handshake_end_msec == 0))
+    {
         ngx_str_null(s);
 
         return NGX_OK;
     }
-
-    ms = c->ssl->handshake_end_msec;
 
     p = ngx_pnalloc(pool, NGX_TIME_T_LEN + 4);
     if (p == NULL) {
         return NGX_ERROR;
     }
 
-    s->len = ngx_sprintf(p, "%T.%03M", (time_t) ms / 1000, ms % 1000) - p;
+    s->len = ngx_sprintf(p, "%T.%03M", c->ssl->handshake_end_sec,
+                         c->ssl->handshake_end_msec) - p;
     s->data = p;
 
     return NGX_OK;

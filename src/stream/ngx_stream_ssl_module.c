@@ -639,7 +639,8 @@ ngx_stream_ssl_init_connection(ngx_ssl_t *ssl, ngx_connection_t *c)
 
 #if (NGX_EXT)
     tp = ngx_timeofday();
-    c->ssl->handshake_start_msec = tp->sec * 1000 + tp->msec;
+    c->ssl->handshake_start_sec = tp->sec;
+    c->ssl->handshake_start_msec = tp->msec;
 #endif
 
     rc = ngx_ssl_handshake(c);

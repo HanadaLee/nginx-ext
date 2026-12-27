@@ -804,7 +804,8 @@ ngx_quic_handshake(ngx_connection_t *c)
 
 #if (NGX_EXT)
     tp = ngx_timeofday();
-    c->ssl->handshake_end_msec = tp->sec * 1000 + tp->msec;
+    c->ssl->handshake_end_sec = tp->sec;
+    c->ssl->handshake_end_msec = tp->msec;
 #endif
 
     frame = ngx_quic_alloc_frame(c);
@@ -956,7 +957,8 @@ ngx_quic_init_connection(ngx_connection_t *c)
 
 #if (NGX_EXT)
     tp = ngx_timeofday();
-    c->ssl->handshake_start_msec = tp->sec * 1000 + tp->msec;
+    c->ssl->handshake_start_sec = tp->sec;
+    c->ssl->handshake_start_msec = tp->msec;
 #endif
 
     c->ssl->no_wait_shutdown = 1;
