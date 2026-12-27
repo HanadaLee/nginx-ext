@@ -1837,6 +1837,7 @@ ngx_http_upstream_cache_background_update(ngx_http_request_t *r,
 
 #if (NGX_EXT)
     ctx = NULL;
+    ctx_index = 0;
 
     if (ngx_http_upstream_cache_background_init != NULL
         && ngx_http_upstream_cache_background_init(r, &ctx_index, &ctx)
