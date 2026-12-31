@@ -305,6 +305,8 @@ static void ngx_resolver_set_negative_valid(ngx_resolver_node_t *rn,
 static void ngx_resolver_peer_failed(ngx_resolver_t *r,
     ngx_resolver_node_t *rn);
 static void ngx_resolver_peer_live(ngx_resolver_t *r, ngx_resolver_node_t *rn);
+static ngx_uint_t ngx_resolver_protected_answer(ngx_resolver_t *r,
+    ngx_resolver_node_t *rn);
 static ngx_resolver_node_t *ngx_resolver_lookup_negative(ngx_resolver_t *r,
     ngx_resolver_ctx_t *ctx, ngx_str_t *name, uint32_t hash);
 static void ngx_resolver_invalidate_negative(ngx_resolver_t *r,
@@ -1023,20 +1025,13 @@ ngx_resolve_name_locked(ngx_resolver_t *r, ngx_resolver_ctx_t *ctx,
     ngx_resolver_ctx_t   *next, *last;
     ngx_resolver_addr_t  *addrs;
     ngx_resolver_node_t  *rn;
+#if (NGX_EXT)
+    ngx_resolver_node_t  *negative;
+#endif
 
     ngx_strlow(name->data, name->data, name->len);
 
     hash = ngx_crc32_short(name->data, name->len);
-
-#if (NGX_EXT)
-
-    rn = ngx_resolver_lookup_negative(r, ctx, name, hash);
-    if (rn) {
-        ngx_resolver_report_error(ctx, NGX_RESOLVE_NXDOMAIN, rn->valid);
-        return NGX_OK;
-    }
-
-#endif
 
     if (ctx->service.len) {
 
@@ -1076,6 +1071,15 @@ ngx_resolve_name_locked(ngx_resolver_t *r, ngx_resolver_ctx_t *ctx,
     }
 
 #if (NGX_EXT)
+
+    if (r->negative_valid && !ngx_resolver_protected_answer(r, rn)) {
+        negative = ngx_resolver_lookup_negative(r, ctx, name, hash);
+        if (negative != NULL) {
+            ngx_resolver_report_error(ctx, NGX_RESOLVE_NXDOMAIN,
+                                      negative->valid);
+            return NGX_OK;
+        }
+    }
 
     if (rn) {
         rc = ngx_resolver_use_stale(r, rn, ctx, 0);
@@ -2897,7 +2901,12 @@ ngx_resolver_process_a(ngx_resolver_t *r, u_char *buf, size_t n,
         goto next;
     }
 
+#if (NGX_EXT && NGX_HAVE_INET6)
+    /* A failure of the other family must not discard a usable answer. */
+    if (code == 0 && rn->code && nan == 0) {
+#else
     if (code == 0 && rn->code) {
+#endif
         code = rn->code;
     }
 
@@ -2961,6 +2970,12 @@ ngx_resolver_process_a(ngx_resolver_t *r, u_char *buf, size_t n,
                 rn->code = (u_char) code;
                 goto next;
             }
+        }
+#endif
+
+#if (NGX_EXT && NGX_HAVE_INET6)
+        if (rn->naddrs || rn->naddrs6) {
+            goto export;
         }
 #endif
 
@@ -5569,6 +5584,17 @@ ngx_resolver_free_query_state(ngx_resolver_ctx_t *ctx)
         cache = qs->refresh_node->cache;
         cache->refresh_ctx = NULL;
 
+        if (cache->stale != NULL && qs->refresh_node->cnlen
+            && qs->refresh_node->state == NULL)
+        {
+            if (ctx->state != NGX_OK || ctx->naddrs == 0) {
+                (void) ngx_resolver_restore_stale(ctx->resolver,
+                                                  qs->refresh_node);
+            }
+
+            ngx_resolver_free_stale(ctx->resolver, cache);
+        }
+
         if (ctx->state != NGX_OK) {
             cache->refresh_after =
                 ngx_time() + (ctx->resolver->error_valid
@@ -6142,7 +6168,12 @@ ngx_resolver_query_success(ngx_resolver_t *r, ngx_resolver_node_t *rn)
         return;
     }
 
-    ngx_resolver_free_stale(r, rn->cache);
+    /* A CNAME refresh is provisional until the target yields addresses. */
+    if (rn->cnlen == 0 || rn->cache == NULL || rn->cache->refresh_ctx == NULL
+        || rn->state->tree != &r->name_rbtree)
+    {
+        ngx_resolver_free_stale(r, rn->cache);
+    }
 
     if (rn->cache && rn->cache->refresh_ctx == NULL) {
         ngx_resolver_free_cache(r, rn);
@@ -6777,10 +6808,6 @@ ngx_resolver_process_failure(ngx_resolver_t *r, ngx_resolver_node_t *rn,
     scan = ngx_resolver_scan_failure(r, rn, buf, n, scan);
     ns->failure = ngx_resolver_failure(code, (buf[3] & 0x0f) || rn->code);
 
-    if (code == NGX_RESOLVE_NXDOMAIN) {
-        ngx_resolver_free_stale(r, rn->cache);
-    }
-
     if (ns->retry && ngx_resolver_next(r, rn, ns->failure, code) == NGX_OK) {
         return NGX_OK;
     }
@@ -6807,9 +6834,7 @@ ngx_resolver_store_failure(ngx_resolver_t *r, ngx_resolver_node_t *rn,
     ngx_resolver_cache_t       *cache;
     ngx_resolver_node_state_t  *ns;
 
-    if (code != NGX_RESOLVE_NXDOMAIN
-        && ngx_resolver_restore_stale(r, rn) == NGX_OK)
-    {
+    if (ngx_resolver_restore_stale(r, rn) == NGX_OK) {
         return NGX_DONE;
     }
 
@@ -7034,7 +7059,9 @@ ngx_resolver_restore_stale(ngx_resolver_t *r, ngx_resolver_node_t *rn)
     ns = rn->state;
     cache = rn->cache;
 
-    if (ns == NULL || cache == NULL || cache->stale == NULL) {
+    if (cache == NULL || cache->stale == NULL
+        || (ns == NULL && rn->cnlen == 0))
+    {
         return NGX_DECLINED;
     }
 
@@ -7064,7 +7091,7 @@ ngx_resolver_restore_stale(ngx_resolver_t *r, ngx_resolver_node_t *rn)
         ngx_resolver_free(r, rn->u.srvs);
     }
 
-    if (ns->reverse) {
+    if (ns != NULL && ns->reverse) {
         ngx_resolver_free(r, rn->name);
         rn->name = stale->name;
         rn->nlen = stale->nlen;
@@ -7086,6 +7113,12 @@ ngx_resolver_restore_stale(ngx_resolver_t *r, ngx_resolver_node_t *rn)
                                          : r->resend_timeout);
     cache->stale = NULL;
     ngx_resolver_free(r, stale);
+
+    /* A provisional alias is already on the name expiry queue. */
+    if (ns == NULL) {
+        return NGX_OK;
+    }
+
     ngx_queue_remove(&rn->queue);
     rn->expire = ngx_time() + r->expire;
     ngx_queue_insert_head(ns->expire_queue, &rn->queue);
@@ -7474,16 +7507,31 @@ ngx_resolver_peer_live(ngx_resolver_t *r, ngx_resolver_node_t *rn)
 }
 
 
+/* A name-wide NXDOMAIN must not mask a usable answer of another type. */
+
+static ngx_uint_t
+ngx_resolver_protected_answer(ngx_resolver_t *r, ngx_resolver_node_t *rn)
+{
+    if (r->stale_valid == 0 || rn == NULL
+        || (rn->cache != NULL && rn->cache->error))
+    {
+        return 0;
+    }
+
+    if (rn->cache != NULL && rn->cache->stale != NULL) {
+        rn = rn->cache->stale;
+    }
+
+    return rn->valid && rn->valid + r->stale_valid >= ngx_time();
+}
+
+
 static ngx_resolver_node_t *
 ngx_resolver_lookup_negative(ngx_resolver_t *r, ngx_resolver_ctx_t *ctx,
     ngx_str_t *name, uint32_t hash)
 {
     ngx_rbtree_t         *tree;
     ngx_resolver_node_t  *rn;
-
-    if (r->negative_valid == 0) {
-        return NULL;
-    }
 
     tree = ctx->service.len ? &r->name_rbtree : &r->srv_rbtree;
     rn = ngx_resolver_lookup_name_by_mask(tree, name, hash,
@@ -7523,7 +7571,9 @@ ngx_resolver_invalidate_negative(ngx_resolver_t *r, ngx_resolver_node_t *rn,
     other = ngx_resolver_lookup_name_by_mask(tree, &name, rn->node.key,
                                              rn->retry_mask);
 
-    if (other == NULL) {
+    if (other == NULL
+        || (nxdomain && ngx_resolver_protected_answer(r, other)))
+    {
         return;
     }
 
